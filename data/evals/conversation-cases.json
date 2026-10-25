@@ -2358,5 +2358,513 @@
       "Do not drop the dresser or silently reduce the 40-box count.",
       "Do not send a quote without owner approval."
     ]
+  },
+  {
+    "id": "conv-027",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "reported_tomorrow_answer_resolves_without_extraction",
+    "description": "Reported screenshot sequence: record tomorrow locally, acknowledge the date, and advance to the existing photo requirement.",
+    "customerMessage": "מחר",
+    "referenceDate": "2026-10-23",
+    "expectedExtraction": {
+      "moveDetails": {
+        "requestedDate": "2026-10-24"
+      }
+    },
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": "2026-10-24",
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "acknowledge_requested_date",
+      "do_not_repeat_requested_date",
+      "request_refrigerator_photo"
+    ]
+  },
+  {
+    "id": "conv-028",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "today_uses_injected_reference_date",
+    "description": "Today refers to the supplied business calendar date, without a provider call.",
+    "customerMessage": "היום",
+    "referenceDate": "2026-10-23",
+    "expectedExtraction": {
+      "moveDetails": {
+        "requestedDate": "2026-10-23"
+      }
+    },
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": "2026-10-23",
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "acknowledge_requested_date",
+      "do_not_repeat_requested_date",
+      "request_refrigerator_photo"
+    ]
+  },
+  {
+    "id": "conv-029",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "day_after_tomorrow_crosses_year_boundary",
+    "description": "Calendar addition crosses both month and year while retaining unrelated facts.",
+    "customerMessage": "מחרתיים",
+    "referenceDate": "2026-12-31",
+    "expectedExtraction": {
+      "moveDetails": {
+        "requestedDate": "2027-01-02"
+      }
+    },
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": "2027-01-02",
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "acknowledge_requested_date",
+      "do_not_repeat_requested_date",
+      "request_refrigerator_photo"
+    ]
+  },
+  {
+    "id": "conv-030",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "tomorrow_resolves_leap_day",
+    "description": "Leap-day arithmetic remains deterministic and does not ask the date question again.",
+    "customerMessage": "מחר",
+    "referenceDate": "2028-02-28",
+    "expectedExtraction": {
+      "moveDetails": {
+        "requestedDate": "2028-02-29"
+      }
+    },
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": "2028-02-29",
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "acknowledge_requested_date",
+      "do_not_repeat_requested_date",
+      "request_refrigerator_photo"
+    ]
+  },
+  {
+    "id": "conv-031",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "relative_date_alternatives_require_clarification",
+    "description": "Alternatives do not authorize an arbitrary date.",
+    "customerMessage": "מחר או מחרתיים",
+    "referenceDate": "2026-10-23",
+    "expectedExtraction": {},
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": null,
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "clarify_requested_date",
+      "keep_requested_date_requirement_pending"
+    ]
+  },
+  {
+    "id": "conv-032",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "negated_relative_date_is_not_a_move_date",
+    "description": "A negated date remains unresolved and requires an actionable exact-date clarification.",
+    "customerMessage": "לא מחר",
+    "referenceDate": "2026-10-23",
+    "expectedExtraction": {},
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": null,
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "clarify_requested_date",
+      "keep_requested_date_requirement_pending"
+    ]
+  },
+  {
+    "id": "conv-033",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          },
+          {
+            "type": "box",
+            "quantity": 15
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": "18:00"
+      }
+    },
+    "expectedExtractorCalls": 0,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "tomorrow_check_is_not_tomorrow_move",
+    "description": "A promise to check tomorrow preserves the pending date and acknowledges the deferral.",
+    "customerMessage": "מחר אבדוק ואעדכן",
+    "referenceDate": "2026-10-23",
+    "expectedExtraction": {},
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": null,
+      "moveDetails.requestedTime": "18:00",
+      "moveDetails.items.1.quantity": 15
+    },
+    "expectedAgentIntent": [
+      "acknowledge_date_customer_will_check",
+      "keep_requested_date_requirement_pending"
+    ]
+  },
+  {
+    "id": "conv-034",
+    "status": "regression",
+    "previousAgentQuestion": {
+      "text": "באיזה תאריך תרצו לבצע את ההובלה?",
+      "requirements": [
+        {
+          "id": "requestedDate"
+        }
+      ]
+    },
+    "currentLeadState": {
+      "moveDetails": {
+        "items": [
+          {
+            "type": "refrigerator",
+            "sizeCategory": "LARGE",
+            "photoStatus": "REQUIRED"
+          }
+        ],
+        "pickup": {
+          "city": "רמת גן",
+          "address": "רחוב דוגמה א 20",
+          "floor": 2,
+          "elevator": false
+        },
+        "dropoff": {
+          "city": "תל אביב",
+          "address": "רחוב דוגמה ב 12",
+          "floor": 5,
+          "elevator": true
+        },
+        "requestedDate": null,
+        "requestedTime": null
+      }
+    },
+    "expectedExtractorCalls": 1,
+    "mustNot": [
+      "Do not erase unrelated known Lead state.",
+      "Do not claim availability, booking or owner approval."
+    ],
+    "scenario": "compound_relative_date_time_and_inventory",
+    "description": "The offline extractor fixture supplies date, time and the affirmed box type; an incremental count does not establish a total. The date is already normalized at the extraction boundary. This does not measure model extraction accuracy or provider normalization.",
+    "customerMessage": "מחר ב-10 ויש עוד שני ארגזים",
+    "referenceDate": "2026-10-23",
+    "expectedExtraction": {
+      "moveDetails": {
+        "requestedDate": "2026-10-24",
+        "requestedTime": "10:00",
+        "items": [
+          {
+            "type": "box"
+          }
+        ]
+      }
+    },
+    "expectedStateChanges": {
+      "moveDetails.requestedDate": "2026-10-24",
+      "moveDetails.requestedTime": "10:00",
+      "moveDetails.items.1.type": "box",
+      "moveDetails.items.1.quantity": null
+    },
+    "expectedAgentIntent": [
+      "acknowledge_requested_date",
+      "do_not_repeat_requested_date",
+      "ask_box_quantity"
+    ]
   }
 ]

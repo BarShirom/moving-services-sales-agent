@@ -34,7 +34,8 @@ export function buildExtractionContext({ lead, text, lastQuestion, referenceDate
     latestCustomerMessage: text,
     // No implicit clock or record timestamps. Only the application-supplied calendar reference.
     referenceDate: referenceDate ?? null,
-    relativeDatesSupported: false,
+    relativeDatesSupported: referenceDate !== undefined,
+    supportedRelativeDates: ['היום', 'מחר', 'מחרתיים'],
   };
   if (JSON.stringify(result).length > limits.totalChars) {
     throw new AIExtractionError('CONTEXT_TOO_LARGE', 'Extraction context exceeds the total size limit.');

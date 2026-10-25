@@ -20,7 +20,7 @@ const pricing = {
 };
 
 test('the reusable loader parses both datasets and preserves the supplied closed-job facts', () => {
-  assert.equal(fixtures.conversationCases.length, 26);
+  assert.equal(fixtures.conversationCases.length, 34);
   assert.equal(fixtures.pricingCases.length, 6);
   const closedJobs = fixtures.pricingCases.filter(entry => entry.sourceQuality === 'closed_job');
   assert.equal(closedJobs.length, 3);
@@ -51,6 +51,13 @@ test('the reusable loader parses both datasets and preserves the supplied closed
 test('optional conversation and pricing fields can be omitted', () => {
   assert.deepEqual(parseConversationCases([conversation]), [conversation]);
   assert.deepEqual(parsePricingCases([pricing]), [pricing]);
+});
+
+test('extractor-call expectations are optional nonnegative integers', () => {
+  assert.equal(parseConversationCases([{ ...conversation, expectedExtractorCalls: 0 }])[0].expectedExtractorCalls, 0);
+  for (const expectedExtractorCalls of [-1, 0.5, '0']) {
+    assert.throws(() => parseConversationCases([{ ...conversation, expectedExtractorCalls }]));
+  }
 });
 
 test('conversation required fields and nonempty intents are enforced', () => {

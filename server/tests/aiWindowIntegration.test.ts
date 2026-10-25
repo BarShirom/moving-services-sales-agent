@@ -9,6 +9,10 @@ import { AI_WINDOW_PROJECT_ID, AIWindowError, createAIWindow } from '../src/safe
 import { DemoProtection, ProtectionError } from '../src/demo/protection.js';
 import { getDemoLimits } from '../src/config/demoLimits.js';
 import { DemoSessionStore } from '../src/demo/sessions.js';
+import { processCustomerMessageWithExtractor } from '../src/domain/conversation/processCustomerMessage.js';
+import { evaluateRequirements } from '../src/domain/requirements/evaluateRequirements.js';
+import { sampleOwnerState } from '../src/demo/ownerWorkflow.js';
+import type { AIExtractionDiagnostic } from '../src/integrations/openai/diagnostics.js';
 
 function fixture(t: TestContext, attempts = 10) {
   const root = mkdtempSync(join(tmpdir(), 'moving-window-integration-'));
@@ -89,6 +93,26 @@ test('provider refusal/invalid extraction closes window, retains reservation and
   assert.deepEqual(lead, before);
 });
 
+test('legacy provider failure still latches admission closed and retains the failed attempt', async t => {
+  const { window } = fixture(t); let calls = 0;
+  const diagnostics: AIExtractionDiagnostic[] = [];
+  const extractor = createAIExtractor({ env, window, onDiagnostic: value => { diagnostics.push(value); }, request: async () => {
+    calls++; throw new Error('offline provider failure');
+  } });
+  await assert.rejects(extractor({ lead: createLead(), text: 'בדיקה סינתטית' }),
+    error => error instanceof AIWindowError && error.reason === 'request_failed');
+  const spent = window.snapshot();
+  assert.equal(window.processingFailureClosesWindow, true);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].localHttpStatus, 503);
+  assert.equal(diagnostics[0].windowReason, 'request_failed');
+  assert.equal(spent.state, 'closed'); assert.equal(spent.reason, 'request_failed');
+  assert.equal(spent.attempts, 1); assert.ok(spent.reservedMicros > 0);
+  await assert.rejects(extractor({ lead: createLead(), text: 'הודעה נוספת' }), AIWindowError);
+  assert.equal(calls, 1);
+  assert.deepEqual(window.snapshot(), spent);
+});
+
 test('zero daily quotas remain an independent kill switch before durable admission', async t => {
   const { window } = fixture(t);
   let calls = 0;
@@ -101,6 +125,40 @@ test('zero daily quotas remain an independent kill switch before durable admissi
     (request, run) => protection.extract(session, '127.0.0.1', request, run)), ProtectionError);
   assert.equal(calls, 0);
   assert.equal(window.snapshot().attempts, 0);
+});
+
+test('local relative date consumes no admission or durable attempt and cannot reopen a closed window', async t => {
+  const { window, journal } = fixture(t, 1);
+  let calls = 0;
+  const protection = new DemoProtection(getDemoLimits({ DEMO_AI_REQUESTS_PER_DAY: '1' }));
+  const session = new DemoSessionStore().create().session;
+  const extractor = createAIExtractor({ env, window, request: async () => {
+    calls++; return { status: 'completed', output: [], output_parsed: empty() };
+  } });
+  const admitted: typeof extractor = input => extractor(input,
+    (payload, run) => protection.extract(session, '127.0.0.1', payload, run));
+  await admitted({ lead: createLead(), text: 'בדיקה סינתטית' });
+  window.close('budget_exhausted');
+  const windowBefore = window.snapshot(), journalBefore = journal(), guardBefore = protection.snapshot();
+  const lead = sampleOwnerState().customer.lead;
+  lead.moveDetails.requestedDate = null;
+  lead.status = 'COLLECTING_INFORMATION';
+  const result = await processCustomerMessageWithExtractor(lead, 'מחר', {
+    extractor: admitted, lastQuestion: evaluateRequirements(lead).nextQuestion!, referenceDate: '2026-10-23',
+  });
+  assert.equal(result.lead.moveDetails.requestedDate, '2026-10-24');
+  assert.match(result.responseText, /24\/10\/2026/);
+  assert.doesNotMatch(result.responseText, /באיזה תאריך/);
+  assert.equal(calls, 1, 'The local reply cannot dispatch another provider request');
+  assert.deepEqual(window.snapshot(), windowBefore);
+  assert.equal(journal(), journalBefore);
+  assert.deepEqual(protection.snapshot(), guardBefore);
+  await assert.rejects(processCustomerMessageWithExtractor(lead, 'מחר ב-10 ויש עוד שני ארגזים', {
+    extractor: admitted, lastQuestion: evaluateRequirements(lead).nextQuestion!, referenceDate: '2026-10-23',
+  }), ProtectionError);
+  assert.equal(calls, 1);
+  assert.equal(window.snapshot().attempts, windowBefore.attempts);
+  assert.equal(protection.snapshot().dailyAIRequests, 1);
 });
 
 test('emergency close reaches SDK AbortSignal and leaves the consumed attempt reserved', async t => {

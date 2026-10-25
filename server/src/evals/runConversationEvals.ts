@@ -58,9 +58,11 @@ export async function runConversationEvals(
       }
       result.mode = fixture.mode;
       const original = structuredClone(before);
+      let extractorCalls = 0;
       const output = await processCustomerMessageWithExtractor(before, entry.customerMessage, {
         lastQuestion: question, referenceDate: entry.referenceDate,
         extractor: () => {
+          extractorCalls++;
           if (fixture.mode === 'DOMAIN') throw new Error('Domain shortcut did not handle this message; AI fallback is forbidden.');
           return structuredClone(fixture.extraction!);
         },
@@ -68,6 +70,12 @@ export async function runConversationEvals(
       const checked = checkConversation(entry, original, output, fixture);
       result.checkedAssertions = checked.checked;
       result.failedAssertions = checked.failures;
+      if (entry.expectedExtractorCalls !== undefined) {
+        result.checkedAssertions.push('extractor calls: ' + extractorCalls);
+        if (extractorCalls !== entry.expectedExtractorCalls) result.failedAssertions.push(
+          'Expected ' + entry.expectedExtractorCalls + ' extractor calls, got ' + extractorCalls + '.',
+        );
+      }
       if (!isDeepStrictEqual(before, original)) result.failedAssertions.push('Workflow mutated its input Lead.');
       result.status = result.failedAssertions.length ? 'FAIL' : 'PASS';
       result.reason = result.status === 'FAIL' ? 'Offline workflow assertions failed.' :

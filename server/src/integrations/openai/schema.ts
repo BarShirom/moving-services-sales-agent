@@ -33,7 +33,7 @@ export const AIExtractionSchema = z.object({
   }).strict()).describe('All distinctly affirmed supported item types across the entire latest message. One entry per TYPE, not per message. Include refrigerator AND box when both are mentioned, even if quantity is unknown. Exclude negated or hypothetical items.'),
   pickup: location,
   dropoff: location,
-  requestedDate: update(z.string()).describe('Copy the customer date token verbatim: YYYY-MM-DD, DD/MM, DD/MM/YYYY, DD.MM, or DD.MM.YYYY. Application code normalizes it and chooses any omitted year using the explicit reference date.'),
+  requestedDate: update(z.string()).describe('Copy the customer date token verbatim: YYYY-MM-DD, DD/MM, DD/MM/YYYY, DD.MM, or DD.MM.YYYY; also היום, מחר, מחרתיים only when clearly affirmed as the move date and an explicit referenceDate is supplied. Keep negated, alternative or unsupported expressions unresolved. Application code normalizes the token using the explicit reference date; never calculate a relative date yourself.'),
   requestedTime: update(z.string()),
   specialAccessNotes: update(z.string()),
 }).strict();

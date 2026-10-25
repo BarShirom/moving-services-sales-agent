@@ -8,7 +8,7 @@ accuracy; the separate runner reports which supported behavioral assertions pass
 
 ## Files and privacy boundary
 
-- conversation-cases.json: 26 synthetic/anonymized Hebrew conversation cases.
+- conversation-cases.json: 34 synthetic/anonymized Hebrew conversation cases.
 - pricing-cases.json: six job-level examples: three closed jobs and three historical estimates; no confirmed quoted-only cases.
 - [pricing-evidence.json](pricing-evidence.json): 29 linked job, historical reference and engineering
   records, graded 3 STRONG, 10 MEDIUM and 16 WEAK. It does not replace the six pricing eval inputs.
@@ -273,20 +273,24 @@ The adapter validates and overlays partial moveDetails snapshots; it does not im
 extraction, requirement ordering, pricing or response composition.
 
 conversationFixtures.ts contains separately authored, typed offline extractor responses
-for 22 cases. They are normalized domain updates, not model outputs. conv-005 exercises the
-existing deterministic short-photo reply directly and rejects any fallback extraction.
+for fixture-driven cases. They are normalized domain updates, not model outputs. conv-005
+exercises the deterministic short-photo reply; conv-027 through conv-033 exercise bounded
+date replies and unresolved date answers directly. These domain cases reject fallback extraction.
 The fixture message must match the dataset message, otherwise the case is NOT_RUN.
 The runner never derives fixture output from expectedExtraction or expectedStateChanges.
 Changing an expected result therefore cannot change the behavior being tested.
 
 PASS means the implemented workflow assertions passed under the specified fixture/domain
 mode. It does NOT measure the model's ability to extract Hebrew, normalize dates or convert
-measurement units. Fixture extraction comparisons test only the declared contract. No OpenAI
+measurement units. Fixture extraction comparisons test only the declared contract; deterministic
+date cases exercise local calendar normalization. No OpenAI
 module is imported by the runner, no API key is needed, and there is no live mode or AI fallback.
 
 Supported checks include declared state changes, extraction projections, preservation of
 undeclared state (including null, false and zero), avoiding already-satisfied questions,
-avoiding unavailable photo requests, and explicit next-question/response intents.
+avoiding unavailable photo requests, and explicit next-question/response intents. Cases may
+also declare expectedExtractorCalls to verify that local replies require zero extraction calls
+and compound messages reach the extractor exactly once.
 Extraction items match by unique type. Response acknowledgements use small Hebrew keyword
 patterns, not exact sentences; the access-note cases use explicit fact patterns. These are
 limited assertions, not a model-based semantic judge.
@@ -316,7 +320,16 @@ fields and future capabilities are NOT_RUN with reasons, never silently counted 
 
 ### Current baseline
 
-The current offline baseline is 24 PASS, 0 FAIL, and 2 NOT_RUN out of 26 conversation cases.
+The current offline baseline is 32 PASS, 0 FAIL, and 2 NOT_RUN out of 34 conversation cases.
+
+`conv-027` through `conv-034` cover the reported tomorrow/date-question loop with reference
+date 2026-10-23, today, day-after-tomorrow across a year boundary, leap day, alternatives,
+negation, a promise to check tomorrow, and a compound date/time/inventory reply. Successful
+date replies acknowledge the resolved date and advance; unresolved answers keep the date
+requirement pending. The compound case uses an already-normalized extraction fixture and
+checks that the time and new boxes survive. Raw provider-date normalization and admission
+limits are covered by mocked server tests rather than this workflow-only harness. The incremental
+box count leaves the total unknown and prompts for the missing quantity under the existing policy.
 
 `conv-026` permanently records the anonymized wardrobe-dimensions loop: temporary unavailability,
 both disassembly and assembly, null measurements, retained dresser/40 boxes, a still-missing size
@@ -440,6 +453,6 @@ and the absent photo, and the customer accepts that quote. Both totals are prese
 
 This fixture is an injected deterministic extractor with exact supported messages, not a live model.
 No quote/acceptance test calls OpenAI. The HTTP and React suite checks this lifecycle separately from
-the 26 conversation and six historical pricing eval records. No historical fixture or eval expectation
+the conversation and six historical pricing eval records. No historical fixture or eval expectation
 is weakened or relabeled as a closed job because a local demo quote was accepted. See the root README
 for exact messages, browser steps, server protections and remaining local-demo limitations.

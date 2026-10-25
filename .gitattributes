@@ -5,3 +5,6 @@ deploy/releases/*.json -text
 
 # The protected host collector is installed and reviewed by its exact byte hash.
 deploy/maintainability-release-20261021/*.py -text
+
+# This existing source file is tracked with CRLF; check whitespace without rewriting it.
+server/src/safety/aiWindow.ts whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

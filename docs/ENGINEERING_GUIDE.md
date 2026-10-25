@@ -128,7 +128,11 @@ The synchronous pattern extractor is a deliberately narrow offline baseline. Its
 
 The conversation path supports ISO dates and Israeli numeric dates with slash/dot separators and optional four-digit years. The router supplies the local reference date in `Asia/Jerusalem`; missing years never come from Lead timestamps. If the date in the reference year is today/upcoming, use that year; otherwise use the next year.
 
-With reference date `2026-10-07`, `10/10`, `10.10`, `10/10/2026` and `10.10.2026` normalize to `2026-10-10`; `06/10` becomes `2027-10-06`. Impossible/unsupported dates do not erase an accepted date. Relative-date language remains unsupported.
+With reference date `2026-10-07`, `10/10`, `10.10`, `10/10/2026` and `10.10.2026` normalize to `2026-10-10`; `06/10` becomes `2027-10-06`. Impossible/unsupported dates do not erase an accepted date.
+
+Bounded Hebrew relative dates `היום`, `מחר` and `מחרתיים` use only that explicitly supplied reference date, with calendar-day arithmetic in application code. With reference `2026-10-23`, `מחר` records `2026-10-24`. A clear isolated reply to the active missing-date question is handled locally, acknowledged in Hebrew and advances through the existing requirements engine without extraction or AI admission. Missing reference context stays unresolved; invalid references fail validation. Negation, alternatives, unsupported weekdays and promises to check later do not invent a move date. Compound replies retain the full extraction path so other facts are preserved; the model copies the supported relative token and application code normalizes it. Known dates still require explicit corrections through the existing validation and quote-review workflow.
+
+Successful unresolved date replies ask for a full day/month/year date while keeping the requirement missing. Failed submissions preserve the draft and previous lead, pricing and owner decisions. Closed AI and transient failures have distinct Hebrew notices and never append a success acknowledgement or replay the message automatically. Local processing cannot reopen AI admission, replenish budgets or extend an expired session.
 
 The actual displayed question provides context for short replies. Unavailable-photo replies preserve `NOT_AVAILABLE`, and temporary measurement unavailability leaves dimensions missing while avoiding a repeat loop. Corrections and extra information are acknowledged through deterministic response composition; no additional model call is made just to phrase the reply.
 
@@ -206,7 +210,7 @@ provider transport; deterministic pricing and quote handling do not spend AI quo
 Protection errors are curated 429/503 responses with Retry-After, leaving state and
 client drafts intact. No automatic retries or request queue are introduced.
 
-`GET /api/health` returns `status: "ok"`, `service: "Moving Services Sales Agent"`, `version: "0.1"`. There are no payments, crew allocation or image uploads/analysis. Relative dates, ambiguous same-type item identity, removal services and some additive/clearing updates remain limited or unsupported. Offline checks do not establish live extraction accuracy, latency, cost or commercial impact.
+`GET /api/health` returns `status: "ok"`, `service: "Moving Services Sales Agent"`, `version: "0.1"`. There are no payments, crew allocation or image uploads/analysis. Relative dates beyond the three supported Hebrew tokens, ambiguous same-type item identity, removal services and some additive/clearing updates remain limited or unsupported. Offline checks do not establish live extraction accuracy, latency, cost or commercial impact.
 
 ## Verification and extension
 

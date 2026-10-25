@@ -1015,7 +1015,7 @@ test('exhausted shared AI budget preserves progress and permits existing determi
   await click(container, '.send-button');
   assert.equal(messages, 1);
   assert.match(element(container, '.error-banner').textContent!, /אינו מתחדש אוטומטית/);
-  assert.match(element(container, '.error-banner').textContent!, /איסוף פרטים מהודעות חדשות דורש עיבוד AI זמין/);
+  assert.match(element(container, '.error-banner').textContent!, /הודעות שדורשות AI אינן ניתנות לעיבוד כרגע/);
   assert.match(element(container, '.error-banner').textContent!, /איפוס ההדגמה אינו מחדש את התקציב המשותף/);
   assert.doesNotMatch(element(container, '.error-banner').textContent!, /מחר|86400|not forwarded|פנייה מוכנה/);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'מידע שלא נשלח בהצלחה');
@@ -1049,7 +1049,7 @@ for (const code of ['AI_NOT_CONFIGURED', 'AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSE
     await draft(container, 'טיוטה שנשמרת');
     await click(container, '.send-button');
     const assertNoCollectionPromise = () => {
-      assert.match(element(container, '.conversation-empty').textContent!, /אפשר לערוך טיוטה.*איסוף פרטים חדשים דורש עיבוד AI זמין/s);
+      assert.match(element(container, '.conversation-empty').textContent!, /אפשר לערוך טיוטה.*הודעות שדורשות AI אינן ניתנות לעיבוד כרגע/s);
       assert.doesNotMatch(element(container, '.conversation-empty').textContent!, /הסוכן יאסוף את המידע/);
     };
     assertNoCollectionPromise();
@@ -1565,3 +1565,119 @@ for (const [status, stage, guidance] of [
     assert.equal(element(container, '.next-footnote').textContent, footnote);
   });
 }
+
+for (const code of ['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED', 'EXTRACTION_FAILED', 'NETWORK_ERROR'] as const) {
+  test(`${code} preserves draft, transcript, lead, pricing and owner approval without replay or reset`, async t => {
+    let approved = sampleOwnerState();
+    const review = ownerSnapshot(approved);
+    approved = applyOwnerAction(approved, {
+      action: 'ADJUST_PRICE', leadId: review.customer.lead.id, revision: review.revision,
+      pricingEvaluationId: review.pricingEvaluation!.id, amount: 1234, scopeConfirmed: true,
+      reviewedPhotoItemIndices: review.pendingPhotoItemIndices,
+    });
+    const transport = ownerTransport(approved);
+    const before = structuredClone(transport.current);
+    const requests: Array<{ url: string; method: string }> = [];
+    const container = await mount(t, async (url, init) => {
+      requests.push({ url, method: init?.method ?? 'GET' });
+      if (url === '/api/demo/message') {
+        assert.deepEqual(JSON.parse(init!.body as string), {
+          message: 'יש גם קרטון נוסף', quoteId: before.customer.quote!.id, quoteVersion: before.customer.quote!.version,
+        });
+        if (code === 'NETWORK_ERROR') throw new Error('offline');
+        return Response.json({ error: { code, message: 'private provider details' } }, { status: 503 });
+      }
+      return transport.fetch(url, init);
+    });
+    const transcript = element(container, '.message-area').textContent;
+    await draft(container, 'יש גם קרטון נוסף');
+    await click(container, '.send-button');
+    const closed = code === 'AI_BUDGET_EXHAUSTED' || code === 'AI_WINDOW_CLOSED';
+    assert.equal(element(container, '.error-banner strong').textContent, closed ? 'עיבוד ה-AI סגור' : 'לא הצלחנו לעבד את ההודעה');
+    assert.match(element(container, '.error-banner').textContent!, /הטיוטה נשמרה ולא נשלחה שוב אוטומטית/);
+    assert.doesNotMatch(element(container, '.error-banner').textContent!, /private provider|הודענו|נציג יחזור/);
+    assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'יש גם קרטון נוסף');
+    assert.equal(element(container, '.message-area').textContent, transcript, 'A rejected send must not append a question or acknowledgement');
+    assert.equal(container.querySelector('.pending-bubble'), null);
+    assert.deepEqual(JSON.parse(element(container, '.debug-panel pre').textContent!), before.customer);
+    assert.deepEqual(transport.current, before);
+    assert.deepEqual(requests, [{ url: '/api/demo', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }]);
+    await buttonNamed(container, 'בעל העסק');
+    assert.match(element(container, '.owner-price-summary').textContent!, /1,234/);
+    assert.match(element(container, '.suggested-price').textContent!, /900/);
+    assert.equal(element<HTMLButtonElement>(container, '.approve-button').disabled, true);
+    assert.deepEqual(transport.current, before);
+    await buttonNamed(container, 'לקוח');
+    assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'יש גם קרטון נוסף');
+    assert.deepEqual(requests.filter(request => request.method === 'POST'), [{ url: '/api/demo/message', method: 'POST' }]);
+  });
+}
+
+test('successful unresolved reply renders the clarification, retains missing date and known facts, and clears only the submitted draft', async t => {
+  const initial = structuredClone(sampleOwnerState().customer);
+  initial.lead.status = 'COLLECTING_INFORMATION';
+  initial.lead.moveDetails.requestedDate = null;
+  initial.requirements = evaluateRequirements(initial.lead);
+  initial.nextQuestion = { text: 'באיזה תאריך תרצו לבצע את ההובלה?', requirements: [{ id: 'requestedDate' }] };
+  initial.lead.messages = [{ id: 'date-question', sender: 'AGENT', timestamp: initial.lead.createdAt, text: initial.nextQuestion.text }];
+  const response = structuredClone(initial);
+  response.responseText = 'לא ברור איזה תאריך ביקשתם. כתבו תאריך אחד להובלה, למשל 24/10/2026.';
+  response.lead.messages.push(
+    { id: 'ambiguous-date', sender: 'CUSTOMER', timestamp: initial.lead.createdAt, text: 'מחר או מחרתיים' },
+    { id: 'date-clarification', sender: 'AGENT', timestamp: initial.lead.createdAt, text: response.responseText },
+  );
+  const requests: Array<{ url: string; method: string }> = [];
+  const container = await mount(t, async (url, init) => {
+    requests.push({ url, method: init?.method ?? 'GET' });
+    return Response.json(url.endsWith('/message') ? response : initial);
+  });
+  await draft(container, 'מחר או מחרתיים');
+  await click(container, '.send-button');
+  assert.equal(container.querySelector('.error-banner'), null);
+  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
+  assert.equal([...container.querySelectorAll('.agent .bubble')].at(-1)!.textContent, response.responseText);
+  assert.equal(container.querySelectorAll('.message').length, 3);
+  assert.match(element(container, '.missing-list').textContent!, /תאריך/);
+  assert.deepEqual(response.lead.moveDetails, initial.lead.moveDetails);
+  const displayed = JSON.parse(element(container, '.debug-panel pre').textContent!) as DemoSnapshot;
+  assert.equal(displayed.lead.moveDetails.requestedDate, null);
+  assert.equal(displayed.requirements.readyForPricing, false);
+  assert.deepEqual(displayed.lead.moveDetails, initial.lead.moveDetails);
+  assert.deepEqual(requests, [{ url: '/api/demo', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }]);
+});
+
+test('a successful local date reply does not imply reopened AI or replay the failed submission', async t => {
+  const initial = structuredClone(sampleOwnerState().customer);
+  initial.lead.status = 'COLLECTING_INFORMATION';
+  initial.lead.moveDetails.requestedDate = null;
+  initial.requirements = evaluateRequirements(initial.lead);
+  initial.nextQuestion = { text: 'באיזה תאריך תרצו לבצע את ההובלה?', requirements: [{ id: 'requestedDate' }] };
+  initial.lead.messages = [{ id: 'date-question', sender: 'AGENT', timestamp: initial.lead.createdAt, text: initial.nextQuestion.text }];
+  const recorded = structuredClone(initial);
+  recorded.lead.moveDetails.requestedDate = '2026-10-24';
+  recorded.requirements = evaluateRequirements(recorded.lead);
+  recorded.nextQuestion = recorded.requirements.nextQuestion;
+  recorded.responseText = 'רשמתי את תאריך ההובלה המבוקש: 24/10/2026. הפרטים ממתינים לבדיקת בעל העסק.';
+  recorded.lead.messages.push(
+    { id: 'local-date', sender: 'CUSTOMER', timestamp: initial.lead.createdAt, text: 'מחר' },
+    { id: 'date-recorded', sender: 'AGENT', timestamp: initial.lead.createdAt, text: recorded.responseText },
+  );
+  const submissions: string[] = [];
+  const container = await mount(t, async (url, init) => {
+    if (!url.endsWith('/message')) return Response.json(initial);
+    const message = JSON.parse(init!.body as string).message as string;
+    submissions.push(message);
+    return message === 'מחר' ? Response.json(recorded) : Response.json({ error: { code: 'AI_WINDOW_CLOSED' } }, { status: 503 });
+  });
+  await draft(container, 'מחר בבוקר ויש גם שני ארגזים');
+  await click(container, '.send-button');
+  assert.equal(element(container, '.error-banner strong').textContent, 'עיבוד ה-AI סגור');
+  await draft(container, 'מחר');
+  await click(container, '.send-button');
+  assert.equal(container.querySelector('.error-banner[role="alert"]'), null);
+  assert.match(element(container, '.error-banner[role="status"]').textContent!, /בניסיון קודם עיבוד ה-AI לא היה זמין.*איפוס ההדגמה אינו מחדש/s);
+  assert.doesNotMatch(element(container, '.error-banner[role="status"]').textContent!, /אינו זמין כרגע/);
+  assert.equal([...container.querySelectorAll('.agent .bubble')].at(-1)!.textContent, recorded.responseText);
+  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
+  assert.deepEqual(submissions, ['מחר בבוקר ויש גם שני ארגזים', 'מחר']);
+});

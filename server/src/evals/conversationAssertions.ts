@@ -18,6 +18,21 @@ export const intentChecks: Readonly<Record<string, (result: Result) => boolean>>
   ask_dropoff_elevator: r => questions(r, ['dropoff.elevator']),
   ask_dropoff_floor: r => questions(r, ['dropoff.floor']),
   ask_requested_date: r => questions(r, ['requestedDate']),
+  ask_box_quantity: r => questions(r, ['item.quantity']) && r.nextQuestion?.requirements.some(ref =>
+    ref.itemIndex !== undefined && r.lead.moveDetails.items[ref.itemIndex]?.type === 'box') === true,
+  acknowledge_requested_date: r => {
+    const date = r.lead.moveDetails.requestedDate;
+    if (!date || !/(?:רשמ|נשמר|עודכ|קיבל).*תאריך|תאריך.*(?:רשמ|נשמר|עודכ|קיבל)/u.test(r.responseText)) return false;
+    const [year, month, day] = date.split('-');
+    return [date, `${day}/${month}/${year}`, `${Number(day)}/${Number(month)}/${year}`]
+      .some(formatted => r.responseText.includes(formatted));
+  },
+  do_not_repeat_requested_date: r => !r.nextQuestion?.requirements.some(ref => ref.id === 'requestedDate') &&
+    !/באיזה תאריך|לאיזה תאריך|מה התאריך|(?:^|\s)מתי\s.*ההובלה/u.test(r.responseText),
+  clarify_requested_date: r => /תאריך/u.test(r.responseText) && /(?:מלא|מדויק|יום\/חודש\/שנה)/u.test(r.responseText),
+  keep_requested_date_requirement_pending: r => r.lead.moveDetails.requestedDate === null &&
+    r.requirements.missingRequired.some(ref => ref.id === 'requestedDate'),
+  acknowledge_date_customer_will_check: r => /כשתדע|כשתבד|כשתעדכ|נמתין|ממתין|תעדכ/u.test(r.responseText),
   request_refrigerator_photo: r => questions(r, ['item.photo']) && r.nextQuestion?.requirements[0].itemIndex ===
     r.lead.moveDetails.items.findIndex(item => item.type === 'refrigerator'),
   ask_missing_width_height_depth: r => questions(r, ['item.width', 'item.height', 'item.depth']),

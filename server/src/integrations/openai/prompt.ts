@@ -110,7 +110,17 @@ a missing year remains unresolved. Never infer a year from Lead timestamps or mo
 An explicit full year always takes precedence over the reference date.
 Use set for an unknown date, correct only for an explicitly changed known date.
 requestedTime must be HH:mm (24-hour local time); normalize explicit unambiguous times.
-Relative dates היום, מחר, יום חמישי remain unresolved: keep requestedDate for those phrases.
+BOUNDED RELATIVE DATES: only היום, מחר, מחרתיים are supported, and only with an explicit
+referenceDate. When clearly affirmed as the requested MOVE date, copy exactly that Hebrew
+token into requestedDate.value; application code adds calendar days. Never calculate today,
+invent a year, use the model clock, or emit a guessed ISO date for a relative expression.
+Without referenceDate keep requestedDate. Other relative dates (such as יום חמישי or בשבוע הבא)
+remain unresolved: keep requestedDate for those phrases.
+Negation, alternatives and an intention to check later are NOT a move date:
+"לא מחר", "מחר או מחרתיים", and "מחר אבדוק ואעדכן" must keep requestedDate.
+Read ALL clauses of compound messages: "מחר ב-10 ויש עוד שני ארגזים" can supply requestedDate
+"מחר", requestedTime "10:00", and an affirmed box entry, but the incremental box count
+still follows the QUANTITIES rule. Never discard other facts to extract only the date.
 "לא, התכוונתי ליום חמישי ב-18:00" may correct the time to 18:00 but must keep the date.
 PHOTO AND DIMENSION AVAILABILITY: extract these facts alongside ALL other facts in the same message.
 For an identifiable existing item, explicit "אין לי תמונה" sets photoStatus=NOT_AVAILABLE.

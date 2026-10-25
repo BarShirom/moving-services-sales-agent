@@ -56,7 +56,9 @@ export function buildConversationResponse(
     acknowledgements.add('מעולה, קיבלתי.');
   }
   acknowledgement = [...acknowledgements].join(' ') || undefined;
-  let continuation = requirements.nextQuestion?.text;
+  let continuation = events.some(event => event.type === 'DATE_CLARIFICATION_REQUIRED')
+    ? 'לא הצלחתי לזהות תאריך הובלה ברור. אפשר לשלוח תאריך מלא בפורמט יום/חודש/שנה?'
+    : requirements.nextQuestion?.text;
   if (!continuation && !waitingForCustomer) {
     if (!['COLLECTING_INFORMATION', 'READY_FOR_PRICING'].includes(lead.status)) {
       continuation = 'העדכון נשמר בשיחת ההדגמה הזמנית בלבד. המשך טיפול או תיאום נעשים ידנית מחוץ להדגמה.';

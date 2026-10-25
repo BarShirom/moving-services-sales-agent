@@ -68,4 +68,14 @@ export const offlineFixtures: Readonly<Record<string, OfflineFixture>> = {
   'conv-026': fixture('אין לי כרגע את המידות ודרוש פירוק ואחר כך גם הרכבה.', { moveDetails: { items: [
     { type: 'wardrobe', dimensionsAvailable: false, requiresDisassembly: true, requiresAssembly: true },
   ] } }),
+  'conv-027': { message: 'מחר', mode: 'DOMAIN' },
+  'conv-028': { message: 'היום', mode: 'DOMAIN' },
+  'conv-029': { message: 'מחרתיים', mode: 'DOMAIN' },
+  'conv-030': { message: 'מחר', mode: 'DOMAIN' },
+  'conv-031': { message: 'מחר או מחרתיים', mode: 'DOMAIN' },
+  'conv-032': { message: 'לא מחר', mode: 'DOMAIN' },
+  'conv-033': { message: 'מחר אבדוק ואעדכן', mode: 'DOMAIN' },
+  'conv-034': fixture('מחר ב-10 ויש עוד שני ארגזים', { moveDetails: {
+    requestedDate: '2026-10-24', requestedTime: '10:00', items: [{ type: 'box' }],
+  } }),
 };

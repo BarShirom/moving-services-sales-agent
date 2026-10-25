@@ -6,6 +6,12 @@ import { createApp } from '../src/app.js';
 import type { MessageExtractor } from '../src/domain/conversation/processCustomerMessage.js';
 import { AIExtractionError } from '../src/integrations/openai/errors.js';
 import type { DemoSnapshot } from '../src/demo/types.js';
+import { DemoSessionStore } from '../src/demo/sessions.js';
+import { DemoProtection, ProtectionError } from '../src/demo/protection.js';
+import { getDemoLimits } from '../src/config/demoLimits.js';
+import { AIWindowError } from '../src/safety/aiWindow.js';
+import { sampleOwnerState, applyOwnerAction, ownerSnapshot } from '../src/demo/ownerWorkflow.js';
+import { evaluateRequirements } from '../src/domain/requirements/evaluateRequirements.js';
 
 async function demo(t: TestContext, extractor: MessageExtractor, now?: () => Date) {
   const server = createApp({ extractor, now }).listen(0, '127.0.0.1');
@@ -22,6 +28,77 @@ async function demo(t: TestContext, extractor: MessageExtractor, now?: () => Dat
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   return { root, get, post, visit };
+}
+
+test('HTTP screenshot reply succeeds locally with zero AI allowance and still respects session expiry', async t => {
+  let clock = 0, calls = 0;
+  const sessionStore = new DemoSessionStore({ clock: () => clock, ttlMs: 1000 });
+  const { id, session } = sessionStore.create();
+  const state = sampleOwnerState();
+  state.customer.lead.moveDetails.requestedDate = null;
+  state.customer.lead.status = 'COLLECTING_INFORMATION';
+  state.customer.requirements = evaluateRequirements(state.customer.lead);
+  state.customer.nextQuestion = state.customer.requirements.nextQuestion;
+  session.state = state;
+  const protection = new DemoProtection(getDemoLimits({ DEMO_AI_REQUESTS_PER_DAY: '0' }), () => clock);
+  const server = createApp({ sessionStore, protection, now: () => new Date('2026-10-23T12:00:00Z'),
+    extractor: () => { calls++; throw new AIWindowError('disabled'); } }).listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  const root = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/demo`;
+  const send = (message: string) => fetch(root + '/message', { method: 'POST',
+    headers: { 'X-Demo-Request': '1', Cookie: `moving-demo=${id}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }) });
+  assert.equal(session.state.customer.nextQuestion?.text, 'באיזה תאריך תרצו לבצע את ההובלה?');
+  const response = await send('מחר');
+  assert.equal(response.status, 200);
+  const after = await response.json() as DemoSnapshot;
+  assert.equal(after.lead.moveDetails.requestedDate, '2026-10-24');
+  assert.match(after.responseText, /24\/10\/2026/);
+  assert.doesNotMatch(after.responseText, /באיזה תאריך/);
+  assert.equal(calls, 0);
+  assert.equal(protection.snapshot().dailyAIRequests, 0);
+  assert.equal(session.state.pricingEvaluation?.humanApprovalRequired, true);
+  assert.deepEqual(session.state.reviews, []);
+  assert.deepEqual(session.state.quotes, []);
+  const beforeExpiry = structuredClone(session.state);
+  clock = 1000;
+  const expired = await send('מחרתיים');
+  assert.equal(expired.status, 409);
+  assert.equal((await expired.json() as { error: { code: string } }).error.code, 'SESSION_EXPIRED');
+  assert.deepEqual(session.state, beforeExpiry);
+  assert.equal(calls, 0);
+});
+
+for (const [failure, status, code] of [
+  [new AIWindowError('budget_exhausted'), 503, 'AI_WINDOW_CLOSED'],
+  [new ProtectionError('AI_BUDGET_EXHAUSTED', 429, 86400), 429, 'AI_BUDGET_EXHAUSTED'],
+  [new AIExtractionError('REQUEST_FAILED', 'private diagnostic'), 502, 'EXTRACTION_FAILED'],
+] as const) {
+  test(`HTTP ${code} preserves the approved quote, price, owner history and all conversation state`, async t => {
+    let calls = 0;
+    const sessionStore = new DemoSessionStore();
+    const { id, session } = sessionStore.create();
+    const sample = sampleOwnerState(), owner = ownerSnapshot(sample);
+    session.state = applyOwnerAction(sample, { action: 'APPROVE', leadId: sample.customer.lead.id,
+      revision: sample.revision, pricingEvaluationId: owner.pricingEvaluation!.id,
+      reviewedPhotoItemIndices: owner.pendingPhotoItemIndices, scopeConfirmed: true });
+    const before = structuredClone(session.state);
+    const server = createApp({ sessionStore, extractor: () => { calls++; throw failure; } }).listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/demo/message`, {
+      method: 'POST', headers: { 'X-Demo-Request': '1', Cookie: `moving-demo=${id}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'התאריך השתנה למחר' }),
+    });
+    assert.equal(response.status, status);
+    const body = await response.json() as { error: { code: string; message: string } };
+    assert.equal(body.error.code, code);
+    assert.doesNotMatch(body.error.message, /private|\.env|OpenAI/);
+    assert.deepEqual(session.state, before);
+    assert.equal(session.busy, false);
+    assert.equal(calls, 1);
+  });
 }
 
 test('demo initializes from requirements and reports the product identity in health', async t => {

@@ -29,6 +29,7 @@ async function request<T>(path: string, method: 'GET' | 'POST', body?: unknown):
       throw new DemoApiError(body.error.code, 'עיבוד ה-AI בהדגמה זו סגור. תקציב הבטא משותף ומצטבר ואינו מתחדש אוטומטית.');
     }
     if (body?.error?.code === 'AI_NOT_CONFIGURED') throw new DemoApiError('AI_NOT_CONFIGURED', 'עיבוד הודעות בעזרת AI אינו זמין כרגע.');
+    if (body?.error?.code === 'EXTRACTION_FAILED') throw new DemoApiError('EXTRACTION_FAILED', 'לא הצלחנו לעבד את ההודעה כרגע. אפשר לנסות לשלוח שוב.');
     // Render only the demo API's curated errors, never proxy/provider error bodies.
     const knownCodes = ['BUSY', 'INVALID_MESSAGE', 'AI_NOT_CONFIGURED', 'EXTRACTION_FAILED', 'INVALID_REQUEST', 'INVALID_OWNER_ACTION', 'STALE_REVIEW', 'ACTION_UNAVAILABLE', 'SESSION_EXPIRED', 'SESSION_CAPACITY', 'SESSION_FULL', 'REQUEST_FORBIDDEN', 'RATE_LIMITED', 'SESSION_RATE_LIMITED', 'AI_RATE_LIMITED', 'AI_BUSY', 'AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED', 'AI_INPUT_LIMIT', 'PROTECTION_CAPACITY'];
     const retryHeader = response.headers.get('Retry-After');

@@ -281,6 +281,9 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
         next.customer.responseText = 'הפרטים השתנו, הצעת המחיר הקודמת דורשת אישור מחדש. '
           + (result.nextQuestion?.text ?? 'הפרטים יעברו לבדיקה ותמחור אצל בעל העסק.');
       }
+      if (changedScope && result.acknowledgement) {
+        next.customer.responseText = `${result.acknowledgement} ${next.customer.responseText}`;
+      }
     } else if (quote.status === 'ACCEPTED') {
       next.customer.lead.status = 'WON';
       next.customer.nextQuestion = null;

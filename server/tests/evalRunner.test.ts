@@ -18,7 +18,7 @@ const validPricing = datasets.pricingCases[0];
 
 test('runner loads every public case and reports provisional partial pricing without claiming whole-job accuracy', async () => {
   const report = await runEvals();
-  assert.equal(report.conversation.total, 26);
+  assert.equal(report.conversation.total, 34);
   assert.ok(report.conversation.results.every(entry => entry.status === 'PASS' || ['conv-011', 'conv-025'].includes(entry.id)));
   assert.equal(report.conversation.notRun, 2);
   assert.equal(report.pricing.total, 6);
@@ -42,6 +42,25 @@ test('an executable domain photo case passes without an extraction mock being co
   assert.deepEqual(result.failedAssertions, []);
   assert.ok(result.checkedAssertions.includes('unavailable photos not re-requested'));
   assert.ok(result.manualMustNot.length > 0, 'unscored policy text remains explicit');
+});
+
+test('relative-date evals verify zero extraction and compound messages consume the whole fixture', async () => {
+  const results = await runConversationEvals(['conv-027', 'conv-028', 'conv-029', 'conv-030',
+    'conv-031', 'conv-032', 'conv-033', 'conv-034'].map(find));
+  for (const result of results) {
+    assert.equal(result.status, 'PASS', result.id + ': ' + result.failedAssertions.join('; '));
+    assert.ok(result.checkedAssertions.includes(result.id === 'conv-034' ? 'extractor calls: 1' : 'extractor calls: 0'));
+  }
+  assert.equal(results[0].mode, 'DOMAIN');
+  assert.equal(results.at(-1)!.mode, 'FIXTURE');
+});
+
+test('an incorrect extractor-call expectation fails instead of reporting a scoped pass', async () => {
+  const entry = find('conv-027');
+  entry.expectedExtractorCalls = 1;
+  const [result] = await runConversationEvals([entry]);
+  assert.equal(result.status, 'FAIL');
+  assert.ok(result.failedAssertions.includes('Expected 1 extractor calls, got 0.'));
 });
 
 test('fixture-based PASS is explicitly scoped and a wrong expected state produces FAIL', async () => {

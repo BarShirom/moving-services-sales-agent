@@ -131,7 +131,10 @@ export function createAIExtractor(options: AIExtractorOptions = {}): AIExtractor
             // Persist before AI Window outcome/close handling, never after recreation.
             if (window?.recordDiagnostic) {
               diagnostic.capture(error);
-              diagnostic.failure(new AIWindowError('request_failed'));
+              if (window.processingFailureClosesWindow === false) {
+                const state = window.snapshot();
+                diagnostic.failure(state.state === 'closed' ? new AIWindowError(state.reason ?? 'request_failed') : error);
+              } else diagnostic.failure(new AIWindowError('request_failed'));
             }
             throw error;
           }

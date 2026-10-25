@@ -10,6 +10,16 @@ export function normalizeRequestedDate(value: string, referenceDate?: string): s
     throw new RangeError('Reference date must be a real YYYY-MM-DD calendar date.');
   }
   const text = value.trim();
+  const relativeOffsets: Record<string, number> = { 'היום': 0, 'מחר': 1, 'מחרתיים': 2 };
+  if (Object.hasOwn(relativeOffsets, text)) {
+    if (!referenceDate) return undefined;
+    const date = new Date(`${referenceDate}T00:00:00.000Z`);
+    // Add calendar days in UTC only after the application has chosen the local reference date.
+    date.setUTCDate(date.getUTCDate() + relativeOffsets[text]);
+    const normalized = date.toISOString().slice(0, 10);
+    if (!isNormalizedDate(normalized)) throw new RangeError('Relative date is outside the supported calendar range.');
+    return normalized;
+  }
   if (isNormalizedDate(text)) return text;
   const match = /^(\d{1,2})([/.])(\d{1,2})(?:\2(\d{4}))?$/.exec(text);
   if (!match) throw new RangeError('Unsupported requested date.');

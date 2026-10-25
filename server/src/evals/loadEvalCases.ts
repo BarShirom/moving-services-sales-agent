@@ -27,6 +27,7 @@ export const conversationCaseSchema = z.object({
   currentLeadState: jsonObject.optional(),
   customerMessage: text,
   referenceDate: date.optional(),
+  expectedExtractorCalls: count.optional(),
   expectedExtraction: jsonObject.optional(),
   // Dot paths into the resulting Lead; numeric path components identify item indices.
   expectedStateChanges: z.record(text, z.json()).optional(),

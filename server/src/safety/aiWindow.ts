@@ -72,6 +72,8 @@ export interface AIWindowSnapshot {
 }
 
 export interface AIWindow {
+  /** Observes failure policy only; does not change admission or accounting. */
+  readonly processingFailureClosesWindow?: boolean;
   run<T>(request: ResponseParseParams, dispatch: (signal: AbortSignal) => Promise<T>): Promise<T>;
   snapshot(): AIWindowSnapshot;
   close(reason?: AIWindowReason): void;
@@ -262,6 +264,8 @@ class DurableAIWindow implements AIWindow {
   private fd: number | null;
   private recentAttempts: number[] = [];
 
+  get processingFailureClosesWindow(): boolean { return !this.beta; }
+
   constructor(private readonly permit: AdmissionPermit, fd: number, private readonly options: AIWindowOptions,
     initialWall: number, initialMonotonic: number,
     private readonly beta?: { attempts: number; units: number; micros: number; recentAttempts: number[];
@@ -426,6 +430,8 @@ class DurableAIWindow implements AIWindow {
         // no retry in this call and no refund; legacy attended trials still latch closed.
         if (!this.beta) this.close('request_failed');
       }
+      // An open beta gate reports the processing failure without claiming admission closed.
+      if (this.beta && this.reason === null) throw error;
       throw error instanceof AIWindowError ? error : new AIWindowError(this.reason ?? 'request_failed');
     } finally { cancelRequestTimeout(); removeAbort(); this.active = null; this.requestDeadline = null; }
   }

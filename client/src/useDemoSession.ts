@@ -20,6 +20,7 @@ export function useDemoSession() {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [errorCode, setErrorCode] = useState('');
+  const [failedSend, setFailedSend] = useState(false);
   const [knownAiUnavailable, setKnownAiUnavailable] = useState(false);
   const [notice, setNotice] = useState('');
   const [expired, setExpired] = useState(false);
@@ -41,10 +42,12 @@ export function useDemoSession() {
   function clearError() {
     setError('');
     setErrorCode('');
+    setFailedSend(false);
   }
 
-  const handleError = useCallback((error: unknown) => {
+  const handleError = useCallback((error: unknown, messageSubmission = false) => {
     const code = error instanceof DemoApiError ? error.code : '';
+    setFailedSend(messageSubmission);
     setErrorCode(code);
     if (['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED', 'AI_NOT_CONFIGURED'].includes(code)) setKnownAiUnavailable(true);
     setError(error instanceof Error ? error.message : 'לא ניתן להשלים את הפעולה כרגע.');
@@ -93,9 +96,9 @@ export function useDemoSession() {
       const displayedQuote = state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
       setState(await demoRequest('/message', text, displayedQuote));
       setText('');
-      // Quote replies and handoff messages can succeed without any AI processing.
-      if (!displayedQuote && state.lead.status !== 'HUMAN_HANDOFF') setKnownAiUnavailable(false);
-    } catch (error) { handleError(error); }
+      // A local date reply can succeed while AI remains closed. A successful
+      // response does not prove provider availability or reopen its budget.
+    } catch (error) { handleError(error, true); }
     finally { setPending(null); }
   }
 
@@ -182,7 +185,7 @@ export function useDemoSession() {
   }
 
   return {
-    state, owner, view, text, setText, error, errorCode, notice, expired, loading,
+    state, owner, view, text, setText, error, errorCode, failedSend, notice, expired, loading,
     pending, confirmation, busy, blocked, retrySeconds, aiRetrySeconds,
     messageCooldown, knownAiUnavailable, aiUnavailableError, aiUnavailable,
     recoveryVersion, hasProgress: hasProgress(state, owner), send, acceptQuote,

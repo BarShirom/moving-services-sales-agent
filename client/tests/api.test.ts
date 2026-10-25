@@ -132,3 +132,17 @@ test('Retry-After dates are honored and invalid headers cannot introduce retry i
     fetchMock.mock.restore();
   }
 });
+
+test('provider failure exposes a concise message without diagnostics or automatic retry', async t => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { code: 'EXTRACTION_FAILED', message: 'Provider diagnostic: request-id private-details' },
+  }, { status: 502 }));
+  await assert.rejects(demoRequest('/message', 'טיוטה'), error => {
+    assert.ok(error instanceof DemoApiError);
+    assert.equal(error.code, 'EXTRACTION_FAILED');
+    assert.match(error.message, /לא הצלחנו לעבד את ההודעה כרגע.*לנסות לשלוח שוב/);
+    assert.doesNotMatch(error.message, /Provider|request-id|private|סגור|הודענו/);
+    return true;
+  });
+  assert.equal(fetchMock.mock.callCount(), 1);
+});

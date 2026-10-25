@@ -3,12 +3,18 @@ import { chmodSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { AddressInfo } from 'node:net';
 import type { ResponseParseParams } from 'openai/resources/responses/responses';
 import { AI_WINDOW_PROJECT_ID, PUBLIC_BETA_RELEASE_ID, PUBLIC_BETA_STATE_DIR, AIWindowError,
   createPublicBeta, createAIWindowFromEnv, publicBetaJournalHeader, reserveAIWindowRequest, validatePublicBetaPermit,
   type AIWindow, type AIWindowOptions, type PublicBetaPermit } from '../src/safety/aiWindow.js';
 import { createAIExtractor } from '../src/integrations/openai/extractMessageWithAI.js';
 import { createLead } from '../src/domain/createLead.js';
+import { AIExtractionError } from '../src/integrations/openai/errors.js';
+import { createApp } from '../src/app.js';
+import { DemoSessionStore } from '../src/demo/sessions.js';
+import { sampleOwnerState } from '../src/demo/ownerWorkflow.js';
+import type { AIExtractionDiagnostic } from '../src/integrations/openai/diagnostics.js';
 
 const START = Date.parse('2026-10-20T23:59:00Z'), IMAGE = 'sha256:' + 'a'.repeat(64);
 const request = (): ResponseParseParams => ({ model: 'gpt-6-luna', instructions: 'Offline synthetic example.',
@@ -109,12 +115,13 @@ test('USD500000 micros cumulative conservative reservation cap wins before attem
 
 test('ordinary failed submissions consume allowance, save sanitized metadata and do not retry/refund', async t => {
   const f = fixture(t), window = f.open(); let calls = 0;
+  const failure = new Error('never retained customer text');
   await assert.rejects(window.run(request(), async () => {
     calls++; window.recordDiagnostic!({ stage: 'domain_validation', classification: 'domain_validation',
       validationField: 'requestedTime', validationRule: 'time_hh_mm', dispatchStarted: true,
       providerHttpStatus: 200, providerRequestId: 'req_' + 'a'.repeat(32), rejectedValue: 'CUSTOMER SECRET' });
-    throw new Error('never retained customer text');
-  }), denied('request_failed'));
+    throw failure;
+  }), error => error === failure);
   assert.equal(calls, 1); assert.equal(window.snapshot().state, 'open');
   assert.equal(window.snapshot().attempts, 1); assert.ok(window.snapshot().reservedMicros > 0);
   const diagnostic = f.journal().find(row => row.event === 'diagnostic').diagnostic;
@@ -181,13 +188,96 @@ test('actual extractor stores exact safe rejection before failed outcome and pre
   const extractor = createAIExtractor({ env: { OPENAI_MODEL: 'gpt-6-luna' }, window, onDiagnostic: () => {},
     request: async () => ({ status: 'completed', output: [], output_parsed: { items: [], pickup: location(), dropoff: location(),
       requestedDate: keep(), requestedTime: { action: 'set', value: '25:99' }, specialAccessNotes: keep() } }) });
-  await assert.rejects(extractor({ lead, text: 'offline synthetic' }), AIWindowError);
+  await assert.rejects(extractor({ lead, text: 'offline synthetic' }),
+    error => error instanceof AIExtractionError && error.code === 'INVALID_EXTRACTION');
   assert.deepEqual(lead, before);
   const rows = f.journal(), diagnosticIndex = rows.findIndex(row => row.event === 'diagnostic');
   assert.equal(rows[diagnosticIndex].diagnostic.validationField, 'requestedTime');
   assert.equal(rows[diagnosticIndex].diagnostic.validationRule, 'time_hh_mm');
   assert.ok(diagnosticIndex < rows.findIndex(row => row.event === 'outcome'));
   assert.equal(window.snapshot().attempts, 1);
+  assert.equal(window.snapshot().state, 'open');
+});
+
+for (const failure of ['provider', 'validation'] as const) {
+  test(`HTTP beta ${failure} failure stays distinct from closed admission without retries or state updates`, async t => {
+    const f = fixture(t), window = f.open(); let calls = 0;
+    const diagnostics: AIExtractionDiagnostic[] = [];
+    const keep = () => ({ action: 'keep' });
+    const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
+    const extractor = createAIExtractor({ window, env: { OPENAI_MODEL: 'gpt-6-luna' }, onDiagnostic: value => { diagnostics.push(value); },
+      request: async () => {
+        calls++;
+        if (failure === 'provider') throw new Error('private provider failure');
+        return { status: 'completed', output: [], output_parsed: {
+          items: [], pickup: location(), dropoff: location(), requestedDate: keep(),
+          requestedTime: { action: 'set', value: '25:99' }, specialAccessNotes: keep(),
+        } };
+      } });
+    const sessionStore = new DemoSessionStore(), { id, session } = sessionStore.create();
+    session.state = sampleOwnerState();
+    const before = structuredClone(session.state);
+    const server = createApp({ sessionStore, extractor, now: () => new Date(START) }).listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/demo/message`;
+    const send = () => fetch(url, { method: 'POST', headers: {
+      'X-Demo-Request': '1', Cookie: `moving-demo=${id}`, 'Content-Type': 'application/json',
+    }, body: JSON.stringify({ message: 'התאריך השתנה למחר' }) });
+    const failed = await send();
+    assert.equal(failed.status, 502);
+    const error = await failed.json() as { error: { code: string; message: string } };
+    assert.equal(error.error.code, 'EXTRACTION_FAILED');
+    assert.doesNotMatch(error.error.message, /private|25:99|provider/);
+    assert.equal(calls, 1, 'One explicit submission must not retry its transport');
+    assert.equal(window.processingFailureClosesWindow, false);
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0].localHttpStatus, 502);
+    assert.equal(diagnostics[0].windowReason, null);
+    assert.equal(diagnostics[0].dispatchStarted, true);
+    assert.deepEqual(session.state, before);
+    const spent = window.snapshot();
+    assert.equal(spent.state, 'open'); assert.equal(spent.reason, null);
+    assert.equal(spent.attempts, 1); assert.ok(spent.reservedUnits > 0); assert.ok(spent.reservedMicros > 0);
+    assert.equal(f.journal().filter(row => row.event === 'attempt').length, 1);
+    assert.deepEqual(f.journal().filter(row => row.event === 'outcome').map(row => row.outcome), ['failed']);
+    assert.equal(f.journal().filter(row => row.event === 'diagnostic').length, 1);
+    assert.ok(f.journal().findIndex(row => row.event === 'diagnostic') < f.journal().findIndex(row => row.event === 'outcome'));
+
+    window.close('operator_stop');
+    const closed = await send();
+    assert.equal(closed.status, 503);
+    assert.equal((await closed.json() as { error: { code: string } }).error.code, 'AI_WINDOW_CLOSED');
+    assert.equal(calls, 1, 'Closed admission must not dispatch or retry');
+    assert.equal(diagnostics.length, 2);
+    assert.equal(diagnostics[1].localHttpStatus, 503);
+    assert.equal(diagnostics[1].windowReason, 'operator_stop');
+    assert.equal(diagnostics[1].dispatchStarted, false);
+    assert.equal(f.journal().filter(row => row.event === 'diagnostic').length, 1, 'Closed admission cannot duplicate a dispatched-attempt diagnostic');
+    assert.deepEqual(session.state, before);
+    assert.deepEqual(window.snapshot(), { ...spent, state: 'closed', reason: 'operator_stop' });
+  });
+}
+
+test('beta closure during a provider failure retains its closed reason in diagnostics and admission', async t => {
+  const f = fixture(t), window = f.open(); let calls = 0;
+  const diagnostics: AIExtractionDiagnostic[] = [];
+  const extractor = createAIExtractor({ window, env: { OPENAI_MODEL: 'gpt-6-luna' },
+    onDiagnostic: value => { diagnostics.push(value); }, request: async () => {
+      calls++; window.close('operator_stop'); throw new Error('offline interrupted provider');
+    } });
+  await assert.rejects(extractor({ lead: createLead(), text: 'בדיקה סינתטית' }), denied('operator_stop'));
+  assert.equal(calls, 1);
+  assert.equal(window.snapshot().state, 'closed');
+  assert.equal(window.snapshot().reason, 'operator_stop');
+  assert.equal(window.snapshot().attempts, 1);
+  assert.ok(window.snapshot().reservedMicros > 0);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].localHttpStatus, 503);
+  assert.equal(diagnostics[0].windowReason, 'operator_stop');
+  assert.equal(f.journal().filter(row => row.event === 'diagnostic').length, 1);
+  await assert.rejects(extractor({ lead: createLead(), text: 'בדיקה נוספת' }), denied('operator_stop'));
+  assert.equal(calls, 1);
 });
 
 test('environment beta mode keeps independent kill switches and exact release path/rate/image requirements', () => {

@@ -8,6 +8,8 @@ type Fact = { id: string; itemIndex?: number; label: string; value: string | num
 export type ConversationEvent =
   | { type: 'CORRECTION_APPLIED'; label: string; value: string | number | boolean }
   | { type: 'EXTRA_INFORMATION_RECEIVED' }
+  | { type: 'REQUESTED_DATE_RECORDED'; date: string; correction: boolean }
+  | { type: 'DATE_CLARIFICATION_REQUIRED' }
   | { type: 'ACCESS_DIFFICULTY_RECORDED'; notes: string }
   | { type: 'CUSTOMER_WILL_CONFIRM_LATER'; requirements: RequirementRef[] };
 
@@ -51,7 +53,10 @@ export function identifyConversationEvents(
   for (const fact of facts(current)) {
     const prior = before.find(entry => sameRequirement(entry, fact));
     if (fact.value === null || fact.value === prior?.value) continue;
-    if (prior?.value !== null && prior?.value !== undefined) {
+    if (fact.id === 'requestedDate' && typeof fact.value === 'string') {
+      events.push({ type: 'REQUESTED_DATE_RECORDED', date: fact.value,
+        correction: prior?.value !== null && prior?.value !== undefined });
+    } else if (prior?.value !== null && prior?.value !== undefined) {
       // Infer from the applied state delta, never from a claimed or unapplied correction.
       events.push({ type: 'CORRECTION_APPLIED', label: fact.label, value: fact.value });
     } else if (lastQuestion && !lastQuestion.requirements.some(ref =>
@@ -72,11 +77,25 @@ export function identifyConversationEvents(
       sameRequirement(ref, result) && result.status === 'MISSING' && result.question !== null));
     if (pending.length) events.push({ type: 'CUSTOMER_WILL_CONFIRM_LATER', requirements: pending });
   }
+  // An unrelated update may answer another concern before returning to the date.
+  // Only the wording changes here; this hint never extracts or validates a fact.
+  const mentionsDate = /היום|מחר|תאריך|יום|שבוע|שבת|\d{1,2}[/.]\d{1,2}/u.test(text);
+  if (!willCheck && (events.length === 0 || mentionsDate) && current.moveDetails.requestedDate === null
+    && lastQuestion?.requirements.length === 1 && lastQuestion.requirements[0].id === 'requestedDate') {
+    events.push({ type: 'DATE_CLARIFICATION_REQUIRED' });
+  }
   return events;
 }
 
 export function acknowledgeEvent(event: ConversationEvent): string | undefined {
   switch (event.type) {
+    case 'REQUESTED_DATE_RECORDED': {
+      const [year, month, day] = event.date.split('-');
+      return `${event.correction ? 'עדכנתי' : 'רשמתי'} את תאריך ההובלה המבוקש: ${day}/${month}/${year}.`;
+    }
+    case 'DATE_CLARIFICATION_REQUIRED':
+      // This event changes the question wording, without satisfying or removing it.
+      return undefined;
     case 'CORRECTION_APPLIED': {
       const value = typeof event.value === 'boolean' ? (event.value ? 'כן' : 'לא') : event.value;
       return `הבנתי, עדכנתי את ${event.label} ל-${value}.`;

@@ -196,7 +196,7 @@ for (const value of [0, -1, Infinity, NaN]) {
     assert.throws(() => convertAIExtraction(data, createLead()), hasCode('INVALID_EXTRACTION'));
   });
 }
-for (const value of ['2026-02-29', '2026-04-31', '0000-01-01', '2026-13-01', 'מחר', '31/04/2026']) {
+for (const value of ['2026-02-29', '2026-04-31', '0000-01-01', '2026-13-01', 'יום חמישי', '31/04/2026']) {
   test(`rejects invalid normalized date ${value}`, () => {
     assert.throws(() => convertAIExtraction({ ...empty(), requestedDate: set(value) }, createLead()), hasCode('INVALID_EXTRACTION'));
   });
@@ -248,6 +248,8 @@ test('context uses a detached state snapshot and bounded whole messages without 
   assert.equal(context.historyOmitted, true);
   assert.equal(context.lastQuestion, null);
   assert.equal(context.relativeDatesSupported, false);
+  assert.deepEqual(context.supportedRelativeDates, ['היום', 'מחר', 'מחרתיים']);
+  assert.equal(buildExtractionContext({ lead, text: 'מחר', referenceDate: '2026-10-23' }).relativeDatesSupported, true);
   assert.deepEqual(Object.keys(context.currentLead), ['moveDetails']);
   context.currentLead.moveDetails.pickup.floor = 4;
   assert.equal(lead.moveDetails.pickup.floor, null);
@@ -485,12 +487,56 @@ test('relative-date fixture keeps a known date while correcting an explicit time
   const data = empty();
   data.requestedTime = correct('18:00');
   const extractor = createAIExtractor({ request: async request => {
-    assert.match(request.instructions!, /Relative dates.*unresolved/);
+    assert.match(request.instructions!, /Other relative dates.*יום חמישי/);
     return { status: 'completed', output: [], output_parsed: data };
   } });
   const result = await processCustomerMessageWithExtractor(lead, 'לא, התכוונתי ליום חמישי ב-18:00', { extractor });
   assert.deepEqual(result.extraction, { moveDetails: { requestedTime: '18:00' } });
   assert.equal(result.lead.moveDetails.requestedDate, '2026-10-01');
+});
+
+test('bounded relative tokens normalize at the application boundary and need explicit reference context', () => {
+  const lead = createLead();
+  for (const [token, expected] of [['היום', '2026-10-23'], ['מחר', '2026-10-24'], ['מחרתיים', '2026-10-25']]) {
+    const data = { ...empty(), requestedDate: set(token) };
+    assert.deepEqual(convertAIExtraction(data, lead), {});
+    assert.deepEqual(convertAIExtraction(data, lead, { referenceDate: '2026-10-23' }),
+      { moveDetails: { requestedDate: expected } });
+  }
+  lead.moveDetails.requestedDate = '2026-10-23';
+  assert.throws(() => convertAIExtraction({ ...empty(), requestedDate: set('מחר') }, lead,
+    { referenceDate: '2026-10-23' }), hasCode('INVALID_EXTRACTION'));
+  assert.deepEqual(convertAIExtraction({ ...empty(), requestedDate: correct('מחר') }, lead,
+    { referenceDate: '2026-10-23' }), { moveDetails: { requestedDate: '2026-10-24' } });
+  assert.equal(lead.moveDetails.requestedDate, '2026-10-23');
+});
+
+test('compound relative date retains the time and extra item through one mocked extraction', async () => {
+  const lead = createLead();
+  let calls = 0;
+  const data = empty();
+  data.requestedDate = set('מחר');
+  data.requestedTime = set('10:00');
+  data.items = [item('box')]; // An incremental count cannot become an invented total.
+  const extractor = createAIExtractor({ env: {}, request: async request => {
+    calls++;
+    assert.match(request.instructions!, /BOUNDED RELATIVE DATES/);
+    assert.match(request.instructions!, /מחר אבדוק ואעדכן/);
+    const context = JSON.parse((request.input as Array<{ content: string }>)[0].content);
+    assert.equal(context.referenceDate, '2026-10-23');
+    assert.equal(context.relativeDatesSupported, true);
+    return { status: 'completed', output: [], output_parsed: data };
+  } });
+  const result = await processCustomerMessageWithExtractor(lead, 'מחר ב-10 ויש עוד שני ארגזים', {
+    extractor, referenceDate: '2026-10-23',
+    lastQuestion: { text: 'באיזה תאריך תרצו לבצע את ההובלה?', requirements: [{ id: 'requestedDate' }] },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.lead.moveDetails.requestedDate, '2026-10-24');
+  assert.equal(result.lead.moveDetails.requestedTime, '10:00');
+  assert.equal(result.lead.moveDetails.items[0].type, 'box');
+  assert.equal(result.lead.moveDetails.items[0].quantity, null);
+  assert.match(result.responseText, /24\/10\/2026/);
 });
 
 test('invalid AI output rejects the workflow atomically instead of merging valid siblings', async () => {

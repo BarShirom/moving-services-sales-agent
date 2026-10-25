@@ -38,7 +38,7 @@ function ConversationPlaceholder({ state, loading, expired, sending, aiUnavailab
   return <div className="conversation-empty">
     <span className="welcome-symbol"><Icon name="chat" /></span>
     <h3>מה צריך להעביר?</h3>
-    <p>{aiUnavailable ? 'אפשר לערוך טיוטה. איסוף פרטים חדשים דורש עיבוד AI זמין.' : <>
+    <p>{aiUnavailable ? 'אפשר לערוך טיוטה. הודעות שדורשות AI אינן ניתנות לעיבוד כרגע.' : <>
       כתבו הודעה עם פרטי ההובלה.<br />הסוכן יאסוף את המידע החסר לפני בדיקת בעל העסק.
     </>}</p>
     <button type="button" className="example-button" disabled={blocked} onClick={onExample}>טעינת הודעה לדוגמה</button>
@@ -48,7 +48,7 @@ function ConversationPlaceholder({ state, loading, expired, sending, aiUnavailab
 
 export default function App() {
   const {
-    state, owner, view, text, setText, error, errorCode, notice, expired, loading,
+    state, owner, view, text, setText, error, errorCode, failedSend, notice, expired, loading,
     pending, confirmation, busy, blocked, retrySeconds, aiRetrySeconds,
     messageCooldown, knownAiUnavailable, aiUnavailableError, aiUnavailable,
     recoveryVersion, hasProgress, send, acceptQuote, reset, reconnect,
@@ -62,6 +62,7 @@ export default function App() {
   const trigger = useRef<HTMLElement | null>(null);
   const focusedRecovery = useRef(0);
   const stage = currentStage(state);
+  const aiClosed = ['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED'].includes(errorCode);
   const conversationStatusText = conversationStatus(state, loading, expired);
   const photoRequested = state?.nextQuestion?.requirements.some(requirement => requirement.id === 'item.photo');
 
@@ -108,14 +109,15 @@ export default function App() {
   }
 
   const errorPanel = error && !expired && <div className="error-banner" role="alert">
-    <strong>לא הצלחנו להשלים את הפעולה</strong>
+    <strong>{aiClosed ? 'עיבוד ה-AI סגור' : failedSend ? 'לא הצלחנו לעבד את ההודעה' : 'לא הצלחנו להשלים את הפעולה'}</strong>
     <p>{error}</p>
+    {failedSend && <p>הטיוטה נשמרה ולא נשלחה שוב אוטומטית.</p>}
     {!state && <button type="button" onClick={() => void reconnect()} disabled={busy || retrySeconds > 0}>
       ניסיון חיבור נוסף
     </button>}
     {retrySeconds > 0 && <p className="retry-wait">יש להמתין עוד {retrySeconds} שניות לפני ניסיון נוסף. לא ננסה שוב אוטומטית.</p>}
     {state && aiUnavailableError && <>
-      <p>השיחה והטיוטה נשמרו. איסוף פרטים מהודעות חדשות דורש עיבוד AI זמין. אפשר לבדוק מידע קיים ולאשר הצעה רק כשמצב הפנייה מאפשר זאת. איפוס ההדגמה אינו מחדש את התקציב המשותף.</p>
+      <p>השיחה והטיוטה נשמרו. הודעות שדורשות AI אינן ניתנות לעיבוד כרגע. אפשר לבדוק מידע קיים ולאשר הצעה רק כשמצב הפנייה מאפשר זאת. איפוס ההדגמה אינו מחדש את התקציב המשותף.</p>
       {view === 'customer' && hasProgress && <div className="error-actions">
         <button type="button" disabled={blocked} onClick={() => void switchView('owner')}>לבדיקת הפנייה הקיימת</button>
       </div>}
@@ -156,7 +158,7 @@ export default function App() {
         <button type="button" aria-pressed={view === 'owner'} disabled={blocked} onClick={() => void switchView('owner')}>בעל העסק</button>
       </nav>
       {notice && <p className="owner-notice" role="status">{notice}</p>}
-      {state && knownAiUnavailable && !aiUnavailableError && <p className="error-banner" role="status">עיבוד הודעות בעזרת AI אינו זמין כרגע. אפשר לערוך טיוטה ולבדוק מידע קיים. אישור הצעה אפשרי רק כשמצב הפנייה מאפשר זאת. איפוס ההדגמה אינו מחדש את התקציב המשותף.</p>}
+      {state && knownAiUnavailable && !aiUnavailableError && <p className="error-banner" role="status">בניסיון קודם עיבוד ה-AI לא היה זמין. אפשר לערוך טיוטה ולבדוק מידע קיים. אישור הצעה אפשרי רק כשמצב הפנייה מאפשר זאת. איפוס ההדגמה אינו מחדש את התקציב המשותף.</p>}
       {expired && <section className="session-recovery" role="alert" aria-labelledby="session-heading">
         <h2 id="session-heading">תוקף ההדגמה הסתיים</h2>
         <p>השיחה וההצעה הקודמות אינן פעילות. התחילו הדגמה חדשה כדי להמשיך. הטיוטה שלא נשלחה נשמרה; שום הודעה או אישור לא יישלחו שוב אוטומטית.</p>

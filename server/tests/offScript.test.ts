@@ -350,7 +350,7 @@ test('address and a date supplied early are retained and not asked again', async
   const result = await turn(lead, 'סלמה 67 קומה 5 עם מעלית, וזה ל-25/09', data, evaluateRequirements(lead).nextQuestion!);
   assert.equal(result.lead.moveDetails.requestedDate, '2026-09-25');
   assert.deepEqual(result.lead.moveDetails.dropoff, readyLead().moveDetails.dropoff);
-  assert.match(result.acknowledgement!, /קיבלתי/);
+  assert.match(result.acknowledgement!, /רשמתי.*25\/09\/2026/);
   assert.doesNotMatch(result.responseText, /באיזו קומה|האם יש מעלית|מה הכתובת/);
   assert.deepEqual(result.nextQuestion?.requirements, photo.requirements);
 });

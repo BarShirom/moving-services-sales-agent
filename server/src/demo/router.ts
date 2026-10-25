@@ -108,7 +108,7 @@ export function createDemoRouter(extractor: MessageExtractor = extractMessageWit
     } catch (error) {
       if (error instanceof AIWindowError) {
         response.status(503).json({ error: { code: 'AI_WINDOW_CLOSED',
-          message: 'חלון ה-AI אינו פעיל. המידע הקודם נשמר ואפשר להמשיך בבדיקה ידנית.' } }); return;
+          message: 'עיבוד ה-AI סגור כרגע. ההודעה לא עובדה והמידע הקודם נשמר.' } }); return;
       }
       if (error instanceof ProtectionError) { protectionResponse(error, response); return; }
       if (error instanceof DemoSessionError) { response.status(error.status).json({ error: { code: error.code, message: error.message } }); return; }
@@ -119,8 +119,8 @@ export function createDemoRouter(extractor: MessageExtractor = extractMessageWit
       response.status(missingKey ? 503 : 502).json({ error: {
         code: missingKey ? 'AI_NOT_CONFIGURED' : 'EXTRACTION_FAILED',
         message: missingKey
-          ? 'חיבור ה-AI עדיין לא הוגדר. יש להוסיף מפתח OpenAI תקין לקובץ ‎.env של השרת ולהפעיל אותו מחדש.'
-          : 'לא הצלחנו לעבד את ההודעה כרגע. המידע הקודם נשמר. אפשר לנסות שוב.',
+          ? 'עיבוד ה-AI אינו זמין כרגע. ההודעה לא עובדה והמידע הקודם נשמר.'
+          : 'לא הצלחנו לעבד את ההודעה כרגע. המידע הקודם נשמר. אפשר לנסות לשלוח שוב.',
       } });
     } finally { store.release(session); }
   });

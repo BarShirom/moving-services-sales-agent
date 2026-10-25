@@ -8,6 +8,9 @@ import { processCustomerMessageWithExtractor } from '../src/domain/conversation/
 import { buildConversationResponse } from '../src/domain/conversation/buildConversationResponse.js';
 import { quoteAcceptanceQuestion } from '../src/domain/quote/quoteScope.js';
 import type { OwnerDemoState } from '../src/demo/ownerTypes.js';
+import { createAIExtractor } from '../src/integrations/openai/extractMessageWithAI.js';
+import { AIExtractionError } from '../src/integrations/openai/errors.js';
+import type { AIExtraction } from '../src/integrations/openai/schema.js';
 
 const now = new Date('2026-10-07T10:00:00.000Z');
 const acceptedAt = new Date('2026-10-07T11:00:00.000Z');
@@ -247,4 +250,81 @@ test('new session clears quote, acceptance, owner review and coordination state'
   assert.equal(fresh.activeQuoteQuestionId, null);
   assert.equal(fresh.coordinationSummary, null);
   assert.equal(fresh.customer.quote, undefined);
+});
+
+
+function relativeDateOutput(action: 'set' | 'correct'): AIExtraction {
+  const keep = () => ({ action: 'keep' as const });
+  const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
+  return { items: [], pickup: location(), dropoff: location(), requestedDate: { action, value: 'מחר' },
+    requestedTime: keep(), specialAccessNotes: keep() };
+}
+
+test('an explicit relative-date correction invalidates a sent quote and requires a fresh owner approval', async () => {
+  const state = sampleOwnerState();
+  const sent = applyOwnerAction(state, approve(state), now);
+  const before = structuredClone(sent);
+  let providerCalls = 0;
+  const result = await processCustomerMessageWithExtractor(sent.customer.lead, 'בעצם תאריך ההובלה השתנה למחר', {
+    lastQuestion: sent.customer.nextQuestion!, referenceDate: '2026-10-23',
+    extractor: createAIExtractor({ request: async () => {
+      providerCalls++;
+      return { status: 'completed', output: [], output_parsed: relativeDateOutput('correct') };
+    } }),
+  });
+  const changed = acceptCustomerResult(sent, result, acceptedAt);
+  assert.equal(providerCalls, 1);
+  assert.deepEqual(sent, before, 'Extraction and workflow preserve the original approved state');
+  assert.equal(changed.customer.lead.moveDetails.requestedDate, '2026-10-24');
+  assert.deepEqual(changed.customer.lead.moveDetails, { ...before.customer.lead.moveDetails, requestedDate: '2026-10-24' });
+  assert.equal(changed.quotes[0].status, 'INVALIDATED');
+  assert.equal(changed.customer.quote?.status, 'INVALIDATED');
+  assert.equal(changed.quotes[0].scope.requestedDate, before.customer.lead.moveDetails.requestedDate);
+  assert.equal(changed.quotes[0].approvedAmount, before.quotes[0].approvedAmount);
+  assert.equal(changed.quotes[0].acceptance, null);
+  assert.equal(changed.activeQuoteQuestionId, null);
+  assert.equal(changed.coordinationSummary, null);
+  assert.equal(changed.pricingStale, true);
+  assert.deepEqual(changed.pricingEvaluation, before.pricingEvaluation, 'Keep the prior pricing evidence as history');
+  assert.deepEqual(changed.reviews, before.reviews, 'Preserve the prior decision without applying it to a changed scope');
+  assert.equal(changed.customer.lead.status, 'READY_FOR_PRICING');
+  assert.equal(ownerSnapshot(changed).actions.approve, false);
+  assert.equal(ownerSnapshot(changed).actions.adjust, false);
+  assert.equal(ownerSnapshot(changed).actions.recalculate, true);
+  assert.match(changed.customer.responseText, /24\/10\/2026/u);
+  assert.match(changed.customer.responseText, /דורשת אישור מחדש/u);
+  assert.equal(handleQuoteReply(changed, 'כן', acceptedAt), null, 'An old affirmative cannot accept the invalidated quote');
+  assert.throws(() => applyOwnerAction(changed, approve(sent), acceptedAt));
+  const repriced = generatePricing(changed, acceptedAt);
+  assert.equal(repriced.pricingEvaluation!.humanApprovalRequired, true);
+  assert.equal(repriced.pricingEvaluation!.inputSnapshot.moveDetails.requestedDate, '2026-10-24');
+  assert.equal(repriced.reviews.length, before.reviews.length, 'Recalculation does not approve the revised scope');
+  assert.equal(repriced.quotes.length, 1);
+  const resent = applyOwnerAction(repriced, approve(repriced), acceptedAt);
+  assert.equal(resent.quotes.length, 2);
+  assert.equal(resent.quotes[1].status, 'SENT');
+  assert.equal(resent.quotes[1].scope.requestedDate, '2026-10-24');
+  assert.equal(resent.reviews.length, before.reviews.length + 1);
+  assert.notEqual(resent.quotes[1].ownerReviewId, before.quotes[0].ownerReviewId);
+});
+
+test('an unauthorized relative-date overwrite rejects and preserves the sent quote and owner approval', async () => {
+  const state = sampleOwnerState();
+  const sent = applyOwnerAction(state, approve(state), now);
+  const before = structuredClone(sent);
+  let providerCalls = 0;
+  await assert.rejects(processCustomerMessageWithExtractor(sent.customer.lead, 'מחר', {
+    lastQuestion: sent.customer.nextQuestion!, referenceDate: '2026-10-23',
+    extractor: createAIExtractor({ request: async () => {
+      providerCalls++;
+      return { status: 'completed', output: [], output_parsed: relativeDateOutput('set') };
+    } }),
+  }), (error: unknown) => error instanceof AIExtractionError && error.code === 'INVALID_EXTRACTION');
+  assert.equal(providerCalls, 1);
+  assert.deepEqual(sent, before);
+  assert.equal(sent.quotes[0].status, 'SENT');
+  assert.equal(sent.customer.quote?.status, 'SENT');
+  assert.equal(sent.activeQuoteQuestionId, before.currentQuoteId);
+  assert.equal(sent.pricingStale, false);
+  assert.equal(handleQuoteReply(sent, 'כן', acceptedAt)?.customer.lead.status, 'WON', 'The unchanged approved quote remains acceptable');
 });
