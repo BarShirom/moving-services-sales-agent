@@ -1,6 +1,6 @@
 # Approved local release candidate. Build from repository root; Linux/amd64 only.
 # Same signed Wolfi/Node 26 artifact in every stage; refresh pins deliberately.
-FROM cgr.dev/chainguard/node@sha256:fa7d6d61223b68391843b13d1ced9d51293103dacb7dbaae28d0516234295e2e AS packages
+FROM cgr.dev/chainguard/node@sha256:0c81757f2477e10ff689c96a034abeffcbd93be8db8ea3ebd2c3640b62ea7bfa AS packages
 USER root
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -29,7 +29,7 @@ FROM verification AS runtime-files
 # Preserve the established production packaging boundary.
 RUN rm -rf server/dist/evals server/dist/scripts server/dist/demo/quoteFixture.js
 
-FROM cgr.dev/chainguard/node@sha256:fa7d6d61223b68391843b13d1ced9d51293103dacb7dbaae28d0516234295e2e AS runtime
+FROM cgr.dev/chainguard/node@sha256:0c81757f2477e10ff689c96a034abeffcbd93be8db8ea3ebd2c3640b62ea7bfa AS runtime
 WORKDIR /app
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=production-dependencies /app/server ./server
