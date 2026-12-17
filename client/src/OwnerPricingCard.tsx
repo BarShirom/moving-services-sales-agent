@@ -1,5 +1,5 @@
 import type { OwnerSnapshot } from './api';
-import { ownerMoney as money } from './displayFormatting';
+import { ownerMoney as money, quoteMoney } from './displayFormatting';
 import { componentLabel, omittedLabel, reviewNotes } from './ownerPricingPresentation';
 
 /** Always render server amounts. Approval never changes the engine subtotal. */
@@ -24,7 +24,9 @@ export function PriceSummary({ owner }: { owner: OwnerSnapshot }) {
         <ul>{evaluation.omittedComponents.map((part, index) => <li key={index}>{omittedLabel(part, owner)}</li>)}</ul>
       </div>}
       {evaluation.suggestedAmount !== null && <details>
-        <summary>{partial ? 'איך חושב הסכום החלקי?' : 'איך חושבה ההמלצה?'}</summary>
+        <summary>{finalized ? <>
+          {partial ? 'פירוט החישוב החלקי' : 'פירוט המלצת המחיר'} (<bdi dir="rtl">{quoteMoney(evaluation.suggestedAmount)}</bdi>)
+        </> : partial ? 'איך חושב הסכום החלקי?' : 'איך חושבה ההמלצה?'}</summary>
         {evaluation.breakdown.map((part, index) => <div className="row" key={index}>
           <span>{componentLabel(part, owner)}</span><bdi dir="ltr">₪{part.amount.toLocaleString('he-IL')}</bdi>
         </div>)}

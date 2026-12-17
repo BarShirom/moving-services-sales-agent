@@ -3,7 +3,7 @@ import type { OwnerSnapshot, OwnerAction } from './api';
 import { AgentState } from './AgentState';
 import { presentRequirements, requirementLabels, itemLabel } from './leadPresentation';
 import { QuoteOverview } from './QuoteOverview';
-import { ownerMoney as money } from './displayFormatting';
+import { ownerMoney as money, quoteMoney } from './displayFormatting';
 import { OwnerPricingCard, PriceSummary } from './OwnerPricingCard';
 import { OwnerFinalizationForm } from './OwnerFinalizationForm';
 import { AgentIcon, Icon } from './Icon';
@@ -63,14 +63,18 @@ function CompactUpdate({ owner }: { owner: OwnerSnapshot }) {
     const amount = <bdi dir="ltr">₪{quote.approvedAmount.toLocaleString('he-IL')}</bdi>;
     return quote.status === 'SENT' ? <>הצעה בסך {amount} נשלחה ללקוח.</> : <>הלקוח אישר {amount}. יש לתאם מועד וצוות.</>;
   }
-  if (owner.actions.adjust && price?.suggestedAmount != null)
+  if (owner.actions.adjust && price && !owner.pricingStale) {
+    if (price.suggestedAmount === null) return <>נדרש תמחור ידני של ההובלה.</>;
+    if (price.completeness === 'PARTIAL_RECOMMENDATION') {
+      return <><bdi dir="rtl">{quoteMoney(price.suggestedAmount)}</bdi> בחישוב חלקי · נדרשת השלמת מחיר</>;
+    }
     return (
       <>
-        {price.completeness === 'COMPLETE_RECOMMENDATION' ? 'המלצה' : 'סכום חלקי'}{' '}
-        <bdi dir="ltr">₪{price.suggestedAmount.toLocaleString('he-IL')}</bdi>.
+        המלצה <bdi dir="rtl">{quoteMoney(price.suggestedAmount)}</bdi>.
         {!!owner.pendingPhotoItemIndices.length && ' חסרה תמונה.'}
       </>
     );
+  }
   if (
     !owner.pendingOwnerQuestion &&
     customer.lead.status === 'COLLECTING_INFORMATION' &&
@@ -123,7 +127,9 @@ export function OwnerView(props: OwnerProps) {
   const { customer, actions, pricingEvaluation: evaluation } = owner;
   const status = customer.lead.status;
   const review = actions.approve || actions.adjust;
+  const finalizing = form === 'approve' || form === 'adjust';
   const calculate = !review && actions.recalculate && !customer.nextQuestion;
+  const active = !disabled && (review || calculate);
   const sent = status === 'QUOTE_SENT';
   const done = status === 'WON';
   const token = { leadId: customer.lead.id, revision: owner.revision };
@@ -162,8 +168,8 @@ export function OwnerView(props: OwnerProps) {
           </span>
           <h2 id="ownerTitle">בעל העסק</h2>
         </div>
-        <span className={'status' + (review || calculate ? ' act' : '')} role="status">
-          {review ? 'תורך לאשר' : calculate ? 'תורך לחשב' : label}
+        <span className={'status' + (active ? ' act' : '')} role="status">
+          {active ? (review ? 'תורך לאשר' : 'תורך לחשב') : label}
         </span>
       </div>
       <div id="ownerBody" className="scroll" tabIndex={0} aria-label="עדכוני הסוכן לבעל העסק">
@@ -293,22 +299,17 @@ export function OwnerView(props: OwnerProps) {
               )}
             </>
           )}
-          {(form === 'adjust' || form === 'approve') && evaluation && (
-            <>
-              <OwnerFinalizationForm
-                key={form}
-                owner={{ ...owner, pricingEvaluation: evaluation }}
-                mode={form}
-                pending={disabled}
-                onSubmit={action => void submit(action)}
-                onError={setLocalError}
-              />
-              {form === 'approve' && actions.adjust && (
-                <button className="tool" disabled={disabled} onClick={() => open('adjust')}>
-                  שנה מחיר
-                </button>
-              )}
-            </>
+          {finalizing && evaluation && (
+            <OwnerFinalizationForm
+              key={form}
+              owner={{ ...owner, pricingEvaluation: evaluation }}
+              mode={form}
+              pending={disabled}
+              onSubmit={action => void submit(action)}
+              onError={setLocalError}
+              onCancel={close}
+              onAdjust={actions.adjust ? () => open('adjust') : undefined}
+            />
           )}
           {form === 'question' && (
             <form
@@ -349,7 +350,7 @@ export function OwnerView(props: OwnerProps) {
               </button>
             </div>
           )}
-          {form !== 'details' && (
+          {!finalizing && form !== 'details' && (
             <button
               className="tool cancel-action"
               data-initial-focus={form === 'handoff' || undefined}

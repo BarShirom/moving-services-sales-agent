@@ -10,6 +10,44 @@ import { statusLabel } from './leadPresentation';
 const example = 'צריך להעביר מקרר גדול, שידה קטנה וכ-15 ארגזים מרמת גן לתל אביב. האיסוף ברחוב הדגמה 11, קומה 2 בלי מעלית.';
 type Session = ReturnType<typeof useDemoSession>;
 
+function processingUnavailable({ errorCode }: Session) {
+  return ['AI_NOT_CONFIGURED', 'AI_WINDOW_CLOSED', 'AI_BUDGET_EXHAUSTED'].includes(errorCode);
+}
+
+/** Only a confirmed owner snapshot can direct a visitor to a pricing or quote action. */
+function guidance(session: Session) {
+  const { owner, busy, loading, expired, needsRefresh, retrySeconds, messageCooldown } = session;
+  if (loading) return { text: 'מתחברים להדגמה…', short: 'מתחברים…' };
+  if (busy) return { text: 'מעדכנים את פרטי ההדגמה…', short: 'מעדכנים…' };
+  if (expired) return { text: 'ההדגמה הקודמת הסתיימה.', short: 'השיחה תמה' };
+  if (needsRefresh) return { text: 'יש לרענן את השיחה כדי להמשיך.', short: 'נדרש רענון' };
+  if (!owner) return { text: 'החיבור לשיחה לא הושלם.', short: 'אין חיבור' };
+  const { customer: { lead, quote, nextQuestion }, actions } = owner;
+  if (lead.status === 'HUMAN_HANDOFF') return { text: 'המשך הטיפול ידני מחוץ להדגמה.', short: 'טיפול ידני' };
+  if (lead.status === 'LOST') return { text: 'הפנייה נסגרה.', short: 'הפנייה נסגרה' };
+  if (lead.status === 'WON' && quote?.status === 'ACCEPTED') {
+    return { text: 'ההצעה אושרה. נותר לתאם את ההובלה.', short: 'לתיאום ידני' };
+  }
+  if (retrySeconds) return { text: 'יש להמתין לפני הפעולה הבאה.', short: 'נא להמתין' };
+  if (lead.status === 'QUOTE_SENT' && quote?.status === 'SENT') {
+    return { text: <>חזרו <b>ללקוח</b> ובדקו את ההצעה.</>, short: 'בדיקה כלקוח' };
+  }
+  if (actions.approve || actions.adjust) {
+    return { text: <>עכשיו בדקו את המחיר <b>כבעל העסק</b>.</>, short: 'תור בעל העסק' };
+  }
+  if (actions.recalculate && !nextQuestion) {
+    return { text: 'חשבו את המחיר מחדש כבעל העסק.', short: 'חישוב מחדש' };
+  }
+  if (processingUnavailable(session)) return { text: 'עיבוד ההודעות אינו זמין כרגע.', short: 'אין עיבוד כרגע' };
+  if (messageCooldown) return { text: 'יש להמתין לפני שליחת הודעה נוספת.', short: 'נא להמתין' };
+  if (!lead.messages.length) {
+    return { text: <>מתחילים <b>כלקוח</b>. כתבו הודעה או נסו דוגמה.</>, short: 'התחילו כלקוח' };
+  }
+  if (owner.pendingOwnerQuestion) return { text: 'ענו לבעל העסק כלקוח.', short: 'ענו כלקוח' };
+  if (nextQuestion) return { text: <>ענו לסוכן <b>כלקוח</b>.</>, short: 'ענו כלקוח' };
+  return { text: 'השלימו את פרטי ההובלה כלקוח.', short: 'השלימו פרטים' };
+}
+
 function Feedback({ session }: { session: Session }) {
   const {
     error,
@@ -108,8 +146,10 @@ function CustomerView({ session }: { session: Session }) {
   const compact = !!(review || offering || done);
   const showComposer = !compact || editing || !!text;
   const photoRequested = state?.nextQuestion?.requirements.some(requirement => requirement.id === 'item.photo');
-  const active = !needsRefresh && (offering || (!review && status === 'COLLECTING_INFORMATION'));
-  const label = customerStatus(session, !!review);
+  const collecting = status === 'COLLECTING_INFORMATION' && !review;
+  const waitingForAgent = collecting && (messageCooldown || processingUnavailable(session));
+  const active = !blocked && (offering || (collecting && !waitingForAgent));
+  const label = waitingForAgent && !blocked ? 'בהמתנה' : customerStatus(session, !!review);
 
   useLayoutEffect(() => {
     const area = input.current!;
@@ -264,6 +304,7 @@ function CustomerView({ session }: { session: Session }) {
 
 export default function App() {
   const session = useDemoSession();
+  const guide = guidance(session);
   const { owner, state, error, blocked, pending, confirmation, busy, requestReset, reset, cancelReset } = session;
   const frame = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -273,11 +314,16 @@ export default function App() {
     const resize = () => {
       if (!frame.current || viewport.scale !== 1) return;
       frame.current.style.setProperty('--room', viewport.height + 'px');
+      frame.current.style.setProperty('--viewport-top', viewport.offsetTop + 'px');
       frame.current.classList.toggle('keyboard', viewport.height < window.innerHeight - 120);
     };
     resize();
     viewport.addEventListener('resize', resize);
-    return () => viewport.removeEventListener('resize', resize);
+    viewport.addEventListener('scroll', resize);
+    return () => {
+      viewport.removeEventListener('resize', resize);
+      viewport.removeEventListener('scroll', resize);
+    };
   }, []);
   return (
     <div id="frame" className="app-shell" dir="rtl" ref={frame}>
@@ -291,7 +337,8 @@ export default function App() {
               <Icon name="truck" />
             </span>
             <h1>סוכן הובלות</h1>
-            <span className="pill">הדגמה</span>
+            <span className="pill demo-label">הדגמה</span>
+            <span className="pill short-guide" role="status">{guide.short}</span>
           </div>
           <button
             type="button"
@@ -304,9 +351,7 @@ export default function App() {
             <span className="long">{pending === 'reset' ? 'מאפסים…' : 'התחלה מחדש'}</span>
           </button>
         </header>
-        <p className="intro">
-          <span className="long">נסו את שני הצדדים. </span>שלחו פרטים <b>כלקוח</b> ואשרו את המחיר <b>כבעל העסק</b>.
-        </p>
+        <p className="intro" role="status">{guide.text}</p>
         <div className="grid">
           <CustomerView session={session} />
           <section className="panel owner" aria-labelledby="ownerTitle">
@@ -340,7 +385,7 @@ export default function App() {
         </div>
         <p id="privacy" className="notice">
           <Icon name="info" />
-          פרטים סינתטיים בלבד. <span>אין שליחה לעסק או הזמנה בפועל.</span> תקציב ה-AI משותף ומצטבר.
+          השתמשו בפרטים בדויים בלבד. בהדגמה אין שליחה לעסק או הזמנה בפועל. תקציב ה-AI משותף ומצטבר.
         </p>
         {confirmation && (
           <Dialog alert title="להתחיל מחדש?" onClose={cancelReset}>

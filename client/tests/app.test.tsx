@@ -143,6 +143,7 @@ test('updates preserve the transcript reading position and announce unread messa
 
 test('sending shows pending feedback and renders the full backend response before clearing the draft', async t => {
   const request = deferred();
+  const ownerRead = deferred();
   const sent: Array<{ url: string; init?: RequestInit }> = [];
   const initial = snapshot();
   const response = snapshot(true);
@@ -150,7 +151,7 @@ test('sending shows pending feedback and renders the full backend response befor
   const container = await mount(t, async (url, init) => {
     sent.push({ url, init });
     if (url.endsWith('/message')) return request.promise;
-    return sent.length === 1 ? ownerResponse(initial) : ownerResponse(response, 1);
+    return sent.length === 1 ? ownerResponse(initial) : ownerRead.promise;
   });
   await draft(container, 'צריך להעביר מקרר');
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, false);
@@ -166,6 +167,10 @@ test('sending shows pending feedback and renders the full backend response befor
   assert.equal(sent.length, 2, 'A pending message cannot be submitted twice');
   await act(async () => request.resolve(Response.json(response)));
   assert.deepEqual(sent.map(call => call.url), ['/api/demo/owner', '/api/demo/message', '/api/demo/owner']);
+  assert.equal(visibleText(container, '.intro'), 'מעדכנים את פרטי ההדגמה…');
+  assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
+  await act(async () => ownerRead.resolve(ownerResponse(response, 1)));
+  assert.equal(visibleText(container, '.intro'), 'ענו לסוכן כלקוח.');
   assert.equal(element(container, '.message.agent .message-text').textContent, response.responseText);
   assert.notEqual(element(container, '.owner-next-action').textContent, response.responseText);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, '');
@@ -352,7 +357,7 @@ async function submitReview(container: Element) {
   await click(container, 'dialog[open] .finalization-form button[type="submit"]');
 }
 
-async function partialQuoteTransport() {
+async function partialQuoteTransport(boxCount = 15) {
   const transport = ownerTransport();
   const state = freshOwnerState();
   const lead = state.customer.lead;
@@ -361,7 +366,7 @@ async function partialQuoteTransport() {
     items: [
       { ...createMoveItem('refrigerator'), quantity: 1, sizeCategory: 'LARGE' },
       { ...createMoveItem('dresser'), quantity: 1, sizeCategory: 'SMALL' },
-      { ...createMoveItem('box'), quantity: 15 },
+      { ...createMoveItem('box'), quantity: boxCount },
     ],
     pickup: { city: 'עיר הדגמה א', address: 'רחוב סינתטי 10', floor: 2, elevator: false },
     dropoff: { city: 'עיר הדגמה ב', address: 'רחוב סינתטי 20', floor: 1, elevator: false },
@@ -375,6 +380,11 @@ async function partialQuoteTransport() {
   return transport;
 }
 
+function visibleText(container: Element, selector: string) {
+  // Ignore bidi isolation marks and non-breaking spaces used by currency formatters.
+  return element(container, selector).textContent!.replace(/[\u200e\u200f\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+}
+
 test('recorded offline messages update both panels, with one owner read per customer submission and none after owner approval', async t => {
   const transport = ownerTransport(freshOwnerState());
   const requests: string[] = [];
@@ -384,10 +394,14 @@ test('recorded offline messages update both panels, with one owner read per cust
   }, true);
   const customer = element(container, '.customer');
   const owner = () => element(container, '.owner');
+  const guidance = () => visibleText(container, '.intro');
+  assert.equal(guidance(), 'מתחילים כלקוח. כתבו הודעה או נסו דוגמה.');
   await click(container, '.example-button');
   assert.deepEqual(requests, ['GET /api/demo/owner']);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, quoteDemoMessages.inventory);
+  assert.equal(guidance(), 'מתחילים כלקוח. כתבו הודעה או נסו דוגמה.', 'An unsent draft cannot advance the workflow');
   await click(container, '.send-button');
+  assert.equal(guidance(), 'ענו לסוכן כלקוח.');
   assert.match(owner().textContent!, /מקרר.*שידה.*15.*ארגזים/s);
   assert.match(owner().textContent!, /רמת גן.*הדגמה 11.*תל אביב/s);
   await draft(container, quoteDemoMessages.dropoff);
@@ -395,18 +409,24 @@ test('recorded offline messages update both panels, with one owner read per cust
   assert.match(owner().textContent!, /הדגמה 22/);
   await draft(container, quoteDemoMessages.date);
   await click(container, '.send-button');
+  assert.equal(guidance(), 'ענו לסוכן כלקוח.');
   assert.equal(transport.current.customer.lead.moveDetails.requestedDate, '2026-11-08');
   assert.match(owner().textContent!, /08\/11\/2026/);
   await click(container, '.photo-help button');
   assert.equal(transport.messages.length, 3, 'Selecting the photo reply only fills the draft');
   await click(container, '.send-button');
   assert.match(owner().textContent!, /תורך לאשר/);
+  assert.equal(guidance(), 'עכשיו בדקו את המחיר כבעל העסק.');
+  assert.equal(visibleText(owner(), '.compactOwner .latest'), '950 ₪ בחישוב חלקי · נדרשת השלמת מחיר');
   assert.match(element(owner(), '.owner-price-summary').textContent!, /סכום חלקי.*950/s);
   assert.doesNotMatch(customer.textContent!, /950|מחיר מומלץ|סכום חלקי|תמחור ידני/);
   const beforeReview = ['GET /api/demo/owner', ...Array(4).fill(['POST /api/demo/message', 'GET /api/demo/owner']).flat()];
   assert.deepEqual(requests, beforeReview);
   await openReview(container);
   assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
+  assert.equal(element<HTMLInputElement>(container, '#photo-confirmation-0').checked, false);
+  assert.equal(element<HTMLInputElement>(container, '#scope-confirmation').checked, false);
+  assert.match(visibleText(container, 'dialog label[for="photo-confirmation-0"]'), /תמונה.*מקרר/);
   await fill(container, '#approved-amount', '1200');
   await click(container, '#photo-confirmation-0');
   await submitReview(container);
@@ -414,15 +434,37 @@ test('recorded offline messages update both panels, with one owner read per cust
   await click(container, '#scope-confirmation');
   await submitReview(container);
   assert.deepEqual(requests, [...beforeReview, 'POST /api/demo/owner/action']);
+  assert.equal(guidance(), 'חזרו ללקוח ובדקו את ההצעה.');
+  assert.match(visibleText(owner(), '.owner-price-summary .amount'), /1,200/);
+  assert.equal(visibleText(owner(), '.owner-price-summary summary'), 'פירוט החישוב החלקי (950 ₪)');
   assert.match(customer.textContent!, /1,200/);
-  assert.doesNotMatch(customer.textContent!, /950|מחיר מומלץ|סכום חלקי/);
+  assert.doesNotMatch(customer.textContent!, /950|מחיר מומלץ|סכום חלקי|חישוב חלקי|החישוב החלקי/);
   assert.equal(ownerSnapshot(transport.current).coordinationSummary, null);
   await click(container, '.accept-quote-button');
   assert.deepEqual(requests, [...beforeReview, 'POST /api/demo/owner/action', 'POST /api/demo/message', 'GET /api/demo/owner']);
   assert.equal(transport.current.coordinationSummary?.status, 'PENDING');
   assert.equal(transport.current.coordinationSummary?.acceptedAmount, 1200);
+  assert.equal(guidance(), 'ההצעה אושרה. נותר לתאם את ההובלה.');
+  assert.equal(visibleText(owner(), '.owner-price-summary summary'), 'פירוט החישוב החלקי (950 ₪)');
   assert.match(customer.textContent!, /ההצעה אושרה · ממתינים לתיאום ידני/);
   assert.match(owner().textContent!, /1,200/);
+});
+
+test('both owner labels use the actual partial subtotal when box quantity changes', async t => {
+  const transport = await partialQuoteTransport(25);
+  const subtotal = transport.current.pricingEvaluation!.suggestedAmount!;
+  assert.notEqual(subtotal, 950);
+  const formatted = subtotal.toLocaleString('he-IL') + ' ₪';
+  const container = await mount(t, transport.fetch);
+  assert.equal(visibleText(container, '.compactOwner .latest'), formatted + ' בחישוב חלקי · נדרשת השלמת מחיר');
+  await openReview(container);
+  await fill(container, '#approved-amount', '1190');
+  await click(container, '#scope-confirmation');
+  await click(container, '#photo-confirmation-0');
+  await submitReview(container);
+  assert.equal(visibleText(container, '.owner-price-summary summary'), 'פירוט החישוב החלקי (' + formatted + ')');
+  assert.match(visibleText(container, '.owner-price-summary .amount'), /1,190/);
+  assert.ok(!visibleText(container, '.customer').includes(formatted));
 });
 
 test('a scope correction invalidates the offer until the owner recalculates and explicitly approves a new version', async t => {
@@ -437,11 +479,13 @@ test('a scope correction invalidates the offer until the owner recalculates and 
   await click(container, '.send-button');
   assert.equal(transport.current.customer.quote!.status, 'INVALIDATED');
   assert.equal(transport.current.coordinationSummary, null);
+  assert.doesNotMatch(visibleText(container, '.intro'), /חזרו ללקוח ובדקו את ההצעה|ההצעה אושרה/);
   assert.equal(container.querySelector('.accept-quote-button, .approve-button:enabled'), null);
   assert.match(element(container, '.owner').textContent!, /קומה 4/);
   await openDetails(container);
   await click(container, '.recalculate-button');
   assert.equal(transport.current.pricingStale, false);
+  assert.equal(visibleText(container, '.intro'), 'עכשיו בדקו את המחיר כבעל העסק.');
   assert.equal(container.querySelector('.accept-quote-button'), null);
   if (container.querySelector('dialog[open]')) await closeDialog(container);
   await openReview(container);
@@ -918,6 +962,7 @@ test('approval updates both views immediately and exposes only the approved quot
   await submitReview(container);
   assert.equal(transport.current.reviews[0].decision, 'APPROVED');
   assert.equal(transport.current.customer.lead.status, 'QUOTE_SENT');
+  assert.doesNotMatch(visibleText(container, '.owner-price-summary summary'), /חלקי/);
   await openDetails(container);
   assert.match(element(container, '.owner-history').textContent!, /900/);
   await closeDialog(container);
@@ -935,7 +980,9 @@ test('adjust form submits positive price and private reason while preserving sug
   const container = await mount(t, transport.fetch);
   await openDetails(container);
   await buttonNamed(container, 'שנה מחיר');
-  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '900');
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
+  assert.equal(element<HTMLInputElement>(container, '#scope-confirmation').checked, false);
+  assert.equal(element<HTMLInputElement>(container, '#photo-confirmation-0').checked, false);
   await fill(container, '#approved-amount', '950');
   await fill(container, '#internal-reason', 'תוספת פנימית לבדיקה');
   await click(container, '#scope-confirmation');
@@ -954,8 +1001,10 @@ test('adjust form submits positive price and private reason while preserving sug
 test('invalid adjustment is blocked by form and handler validation while preserving the draft', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
-  await openDetails(container);
+  await openReview(container);
   await buttonNamed(container, 'שנה מחיר');
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
+  assert.equal(element<HTMLButtonElement>(container, '.finalization-form button[type="submit"]').disabled, true);
   await fill(container, '#approved-amount', '-1');
   assert.equal(element<HTMLInputElement>(container, '#approved-amount').checkValidity(), false);
   await act(async () => element(container, '.owner-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })));
@@ -990,6 +1039,7 @@ test('human takeover and reset are reflected across owner and customer views', a
   assert.notEqual(transport.current.customer.lead.status, 'HUMAN_HANDOFF');
   await buttonNamed(container, 'אשר עצירה והמשך ידני');
   assert.equal(transport.current.customer.lead.status, 'HUMAN_HANDOFF');
+  assert.match(visibleText(container, '.intro'), /המשך הטיפול ידני מחוץ להדגמה/);
   assert.equal(container.querySelector('dialog[open]'), null);
   assert.match(container.textContent!, /האוטומציה נעצרה/);
   assert.match(element(container, '.message-area').textContent!, /האוטומציה בהדגמה נעצרה/);
@@ -1224,6 +1274,8 @@ for (const code of ['AI_NOT_CONFIGURED', 'AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSE
     });
     await draft(container, 'טיוטה שנשמרת');
     await click(container, '.send-button');
+    assert.equal(visibleText(container, '.intro'), 'עיבוד ההודעות אינו זמין כרגע.');
+    assert.equal(container.querySelector('.status.act'), null);
     const assertNoCollectionPromise = () => {
       assert.match(element(container, '.customer').textContent!, /עיבוד[^.]*AI/);
       assert.doesNotMatch(element(container, '#conversation').textContent!, /הסוכן יאסוף את המידע/);
@@ -1384,12 +1436,14 @@ test('a failed owner refresh after a successful customer message disables decisi
   await click(container, '.send-button');
   assert.deepEqual(requests, ['GET /api/demo/owner', 'POST /api/demo/message', 'GET /api/demo/owner']);
   assert.match(element(container, '#conversation').textContent!, /הדגמה 11/);
+  assert.doesNotMatch(visibleText(container, '.intro'), /ענו לסוכן|בדקו את המחיר|בדקו את ההצעה/);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
   assert.equal(container.querySelector('.approve-button:enabled, .accept-quote-button:enabled'), null);
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
   assert.ok(container.querySelector('[role="alert"]'));
   await click(container, '.error-banner button');
   assert.deepEqual(requests, ['GET /api/demo/owner', 'POST /api/demo/message', 'GET /api/demo/owner', 'GET /api/demo/owner']);
+  assert.equal(visibleText(container, '.intro'), 'ענו לסוכן כלקוח.');
   assert.match(element(container, '.owner').textContent!, /הדגמה 11/);
   assert.equal(container.querySelectorAll('.message.out').length, 1);
   assert.equal(container.querySelector('[role="alert"]'), null);
@@ -1423,9 +1477,13 @@ test('one short instruction and synthetic data warning accompany the two roles',
   const container = await mount(t, async () => ownerResponse(snapshot()));
   assert.equal(container.querySelector('.how-it-works, .engineering-note, .demo-start, .sample-button'), null);
   assert.equal(container.querySelectorAll('.intro').length, 1);
-  assert.match(element(container, '.intro').textContent!, /שלחו פרטים כלקוח ואשרו את המחיר כבעל העסק/);
-  assert.match(container.textContent!, /סינתטיים בלבד|פרטים בדויים/);
-  assert.match(container.textContent!, /AI/);
+  assert.equal(visibleText(container, '.intro'), 'מתחילים כלקוח. כתבו הודעה או נסו דוגמה.');
+  const privacy = visibleText(container, '#privacy');
+  assert.match(privacy, /השתמשו בפרטים בדויים בלבד/);
+  assert.doesNotMatch(privacy, /פרטים סינתטיים בלבד/);
+  assert.match(privacy, /אין.*הזמנה בפועל/);
+  assert.match(privacy, /AI.*משותף.*מצטבר/);
+  assert.equal(element(container, '#customer-message').getAttribute('aria-describedby'), 'privacy');
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const head = new JSDOM(html).window.document.head;
   const sharingDescription = head.querySelector('meta[property="og:description"]')?.getAttribute('content') ?? '';
@@ -1679,6 +1737,7 @@ test('AI cooldown blocks message processing while current deterministic quote ap
   await click(container, '.send-button');
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
   assert.equal(element<HTMLButtonElement>(container, '.accept-quote-button').disabled, false);
+  assert.equal(visibleText(container, '.intro'), 'חזרו ללקוח ובדקו את ההצעה.');
   await click(container, '.accept-quote-button');
   assert.equal(messages, 2);
   assert.deepEqual(transport.messages, [{ message: 'מאשר', quoteId: sent.customer.quote!.id, quoteVersion: sent.customer.quote!.version }]);
@@ -1700,7 +1759,8 @@ test('reopening finalization starts a fresh local draft and explicit cancellatio
   await fill(container, '#internal-reason', 'טיוטת החלטה פנימית');
   await click(container, '#scope-confirmation');
   await click(container, '#photo-confirmation-0');
-  await closeDialog(container);
+  await click(container, 'dialog .cancel-action');
+  assert.equal(container.querySelector('dialog[open]'), null);
   await openReview(container);
   assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
   assert.equal(element<HTMLInputElement>(container, '#internal-reason').value, '');
