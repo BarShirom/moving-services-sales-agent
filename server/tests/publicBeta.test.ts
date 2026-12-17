@@ -187,7 +187,7 @@ test('actual extractor stores exact safe rejection before failed outcome and pre
   const keep = () => ({ action: 'keep' }), location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
   const extractor = createAIExtractor({ env: { OPENAI_MODEL: 'gpt-6-luna' }, window, onDiagnostic: () => {},
     request: async () => ({ status: 'completed', output: [], output_parsed: { items: [], pickup: location(), dropoff: location(),
-      requestedDate: keep(), requestedTime: { action: 'set', value: '25:99' }, specialAccessNotes: keep() } }) });
+      requestedDate: keep(), requestedTime: { action: 'set', value: '25:99' }, specialAccessNotes: keep(), intents: [] } }) });
   await assert.rejects(extractor({ lead, text: 'offline synthetic' }),
     error => error instanceof AIExtractionError && error.code === 'INVALID_EXTRACTION');
   assert.deepEqual(lead, before);
@@ -211,7 +211,7 @@ for (const failure of ['provider', 'validation'] as const) {
         if (failure === 'provider') throw new Error('private provider failure');
         return { status: 'completed', output: [], output_parsed: {
           items: [], pickup: location(), dropoff: location(), requestedDate: keep(),
-          requestedTime: { action: 'set', value: '25:99' }, specialAccessNotes: keep(),
+          requestedTime: { action: 'set', value: '25:99' }, specialAccessNotes: keep(), intents: [],
         } };
       } });
     const sessionStore = new DemoSessionStore(), { id, session } = sessionStore.create();
@@ -305,7 +305,7 @@ test('changed cumulative authorization or cap cannot resume an existing release 
 test('successful actual SDK fake-fetch receipt is durable without response or customer data', async t => {
   const f = fixture(t), window = f.open(); let calls = 0;
   const keep = () => ({ action: 'keep' }), location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
-  const output = { items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep() };
+  const output = { items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
   t.mock.method(globalThis, 'fetch', async () => {
     calls++; assert.equal(f.journal().at(-1).event, 'attempt');
     return new Response(JSON.stringify({ status: 'completed', output: [{ type: 'message', role: 'assistant', status: 'completed',

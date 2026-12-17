@@ -10,7 +10,8 @@ import { buildExtractionContext, EXTRACTION_CONTEXT_LIMITS } from '../src/integr
 import { convertAIExtraction } from '../src/integrations/openai/convertExtraction.js';
 import { AIExtractionError, type AIExtractionErrorCode } from '../src/integrations/openai/errors.js';
 import { buildExtractionRequest, createAIExtractor, type StructuredResponseRequest } from '../src/integrations/openai/extractMessageWithAI.js';
-import { extractionTextFormat, type AIExtraction } from '../src/integrations/openai/schema.js';
+import { AIExtractionSchema, extractionTextFormat, MAX_EVIDENCE_CHARS, MAX_INTENTS,
+  type AIExtraction } from '../src/integrations/openai/schema.js';
 import type { NextQuestion } from '../src/domain/requirements/types.js';
 import type { AIWindow } from '../src/safety/aiWindow.js';
 
@@ -28,7 +29,7 @@ const correct = <T>(value: T) => ({ action: 'correct' as const, value });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 function empty(): AIExtraction {
   return { items: [], pickup: location(), dropoff: location(), requestedDate: keep(),
-    requestedTime: keep(), specialAccessNotes: keep() };
+    requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
 }
 function item(type: AIExtraction['items'][number]['type']): AIExtraction['items'][number] {
   return { type, quantity: keep(), sizeCategory: keep(),
@@ -46,18 +47,97 @@ const reply = (output: unknown): StructuredResponseRequest => async () => ({
 test('strict SDK JSON Schema requires every property and disallows extras without null updates', () => {
   assert.equal(extractionTextFormat.type, 'json_schema');
   assert.equal(extractionTextFormat.strict, true);
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) { node.forEach(walk); return; }
+  const walk = (node: unknown, path = ''): void => {
+    if (Array.isArray(node)) { node.forEach(child => walk(child, path)); return; }
     if (!node || typeof node !== 'object') return;
     const schema = node as Record<string, unknown>;
-    assert.notEqual(schema.type, 'null');
+    // Only an intent target can be absent. No move update accepts null.
+    if (schema.type === 'null') assert.match(path, /^\.properties\.intents\.items\.anyOf\.properties\.item(?:\.anyOf)?$/);
     if (schema.type === 'object') {
       assert.equal(schema.additionalProperties, false);
       assert.deepEqual(new Set(schema.required as string[]), new Set(Object.keys(schema.properties as object)));
     }
-    Object.values(schema).forEach(walk);
+    for (const [key, child] of Object.entries(schema)) walk(child, path + '.' + key);
   };
   walk(extractionTextFormat.schema);
+});
+
+test('SDK extraction can propose multiple independent intents alongside a fact without changing the lead', async () => {
+  const lead = createLead();
+  lead.conversation = { possibleItems: ['wardrobe'], deferred: [], deferredItems: [] };
+  const before = structuredClone(lead);
+  const text = 'את הארון אני משאיר, בפריקה קומה חמש. אשמח שיתקשרו לגבי אריזה.';
+  const data = empty();
+  data.dropoff.floor = set(5);
+  data.intents = [
+    { kind: 'exclude', item: 'wardrobe', evidence: 'את הארון אני משאיר' },
+    { kind: 'callback', item: null, evidence: 'אשמח שיתקשרו' },
+    { kind: 'service', item: null, evidence: 'לגבי אריזה' },
+  ];
+  const result = await sdkFixtureExtractor(text, data)({ lead, text });
+  assert.deepEqual(result, { intents: data.intents, moveDetails: { dropoff: { floor: 5 } } });
+  assert.deepEqual(lead, before);
+  assert.deepEqual(mergeExtraction(lead, result).lead.conversation, before.conversation);
+});
+
+test('pending inventory exposes distinct allowed types without workflow state, notes or owner data', () => {
+  const lead = createLead();
+  lead.conversation = { possibleItems: ['television', 'wardrobe', 'television'], deferred: [], deferredItems: [],
+    followUp: { kind: 'inclusion', type: 'wardrobe', text: 'HIDDEN_FOLLOW_UP', retried: false } };
+  Object.assign(lead.conversation, { privateNote: 'HIDDEN_OWNER_NOTE' });
+  (lead.conversation.possibleItems as string[]).push('HIDDEN_TYPE');
+  const context = buildExtractionContext({ lead, text: 'רק את הארון' });
+  assert.deepEqual(context.pendingItems.sort(), ['television', 'wardrobe']);
+  assert.doesNotMatch(JSON.stringify(context), /HIDDEN_|privateNote|followUp/);
+  context.pendingItems.length = 0;
+  assert.equal(lead.conversation.possibleItems.length, 4);
+});
+
+test('strict intent vocabulary limits item references by kind and makes the array mandatory', () => {
+  const accepts = (intents: unknown) => AIExtractionSchema.safeParse({ ...empty(), intents }).success;
+  const evidence = 'fixture';
+  for (const kind of ['possible', 'add', 'confirm', 'exclude', 'remove', 'correct',
+    'callback', 'human', 'service', 'price', 'defer', 'cancel']) {
+    const itemKind = ['possible', 'add', 'confirm', 'exclude'].includes(kind);
+    assert.equal(accepts([{ kind, item: null, evidence }]), !itemKind);
+    for (const item of ['television', 'box']) {
+      assert.equal(accepts([{ kind, item, evidence }]), itemKind || kind === 'remove' || kind === 'correct');
+    }
+  }
+  const valid = { kind: 'add', item: 'box', evidence };
+  const { intents: _intents, ...missing } = empty();
+  assert.equal(AIExtractionSchema.safeParse(missing).success, false);
+  for (const malformed of [null, valid, [null], [{ ...valid, kind: 'approve_quote' }], [{ ...valid, item: 'piano' }],
+    [{ ...valid, evidence: '' }], [{ ...valid, evidence: 2 }], [{ ...valid, evidence: 'x'.repeat(MAX_EVIDENCE_CHARS + 1) }],
+    [{ ...valid, price: 500 }], [{ ...valid, reply: 'sent' }], [{ kind: 'callback', item: null }],
+    Array(MAX_INTENTS + 1).fill(valid)]) assert.equal(accepts(malformed), false);
+  assert.equal(AIExtractionSchema.safeParse({ ...empty(), items: [{ ...item('box'), type: 'television' }] }).success, false);
+});
+
+test('intent evidence must be literal, meaningful, unique per kind/target and present in this turn only', async () => {
+  const lead = createLead();
+  const evidence = 'PRIVATE_HISTORY_ONLY';
+  lead.messages.push({ sender: 'CUSTOMER', text: evidence, timestamp: lead.createdAt, id: 'previous' });
+  const before = structuredClone(lead);
+  const data = empty();
+  data.pickup.floor = set(3);
+  data.intents = [{ kind: 'callback', item: null, evidence }];
+  const events: unknown[] = [];
+  const extractor = createAIExtractor({ request: reply(data), onDiagnostic: event => { events.push(event); } });
+  await assert.rejects(extractor({ lead, text: 'קומת האיסוף 3' }), hasCode('INVALID_EXTRACTION'));
+  assert.equal(events.length, 1);
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE_HISTORY_ONLY|קומת האיסוף/);
+  assert.match(JSON.stringify(events), /latest_message_span/);
+  assert.throws(() => convertAIExtraction(data, lead), hasCode('INVALID_EXTRACTION'));
+  for (const quote of ['   ', '?!', 'untrimmed ', 'a\nb', 'a\u202Eb']) {
+    data.intents[0].evidence = quote;
+    assert.throws(() => convertAIExtraction(data, lead, { text: quote }), hasCode('INVALID_EXTRACTION'));
+  }
+  data.intents = [{ kind: 'remove', item: 'box', evidence: 'בלי ארגזים' },
+    { kind: 'remove', item: 'box', evidence: 'גם בלי ארגזים' }];
+  assert.throws(() => convertAIExtraction(data, lead, { text: 'גם בלי ארגזים' }), error =>
+    error instanceof AIExtractionError && error.validationRule === 'unique_intent_target');
+  assert.deepEqual(lead, before);
 });
 
 test('structured output converts all supported fields to the existing partial patch contract', () => {

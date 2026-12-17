@@ -45,7 +45,7 @@ test('reported fridge and 15 boxes HTTP flow prices all components and photo ref
     const context = JSON.parse(message.content);
     assert.equal(context.referenceDate, '2026-10-07');
     const data: import('../src/integrations/openai/schema.js').AIExtraction = {
-      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
     };
     if (calls === 1) {
       data.items = ['refrigerator', 'box'].map(type => ({
@@ -209,7 +209,7 @@ test('HTTP wardrobe loop retains services and pending dimensions through collect
     return { status: 'completed', output: [], output_parsed: {
       items: [{ type: 'wardrobe', quantity: keep(), sizeCategory: keep(), photoStatus: keep(), dimensionsAvailable: set(false),
         dimensions: { width: keep(), height: keep(), depth: keep() }, requiresDisassembly: set(true), requiresAssembly: set(true) }],
-      pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+      pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
     } };
   } });
   let calls = 0;

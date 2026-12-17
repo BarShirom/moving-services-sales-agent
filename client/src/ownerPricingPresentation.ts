@@ -70,7 +70,14 @@ function reasonLabel(reason: ReviewReason, owner: OwnerSnapshot): string {
 }
 export function reviewNotes(owner: OwnerSnapshot) {
   const notes = new Map<string, { label: string; confidenceDeduction: number }>();
-  if (owner.customer.lead.conversation?.removalAsked) {
+  const memory = owner.customer.lead.conversation;
+  if (memory?.serviceAsked) {
+    notes.set('service', { label: 'שירות נוסף מחייב בדיקה נפרדת ואינו מאושר אוטומטית.', confidenceDeduction: 0 });
+  }
+  if (memory?.callbackRequested) {
+    notes.set('callback', { label: 'הלקוח ביקש שיחזרו אליו. לא נוצר קשר מחוץ להדגמה.', confidenceDeduction: 0 });
+  }
+  if (memory?.removalAsked) {
     notes.set('removal', { label: 'פינוי פריט ישן דורש תשובה נפרדת ואינו כלול בהצעה.', confidenceDeduction: 0 });
   }
   for (const reason of owner.pricingEvaluation?.reviewReasons ?? []) {

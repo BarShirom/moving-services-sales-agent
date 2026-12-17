@@ -86,6 +86,10 @@ export function presentRequirements(state: DemoSnapshot): { customerMissing: str
     ownerReview.push(`${itemNames[type]}: יש לברר אם לכלול בהובלה לפני הצעת מחיר`);
   }
   if (state.lead.conversation?.removalAsked) ownerReview.push('נשאלה שאלה על פינוי פריט ישן. השירות טרם אושר.');
+  const memory = state.lead.conversation;
+  if (memory?.callbackRequested) ownerReview.push('בקשה לחזרה טלפונית. לא נוצר קשר מחוץ להדגמה.');
+  if (memory?.serviceAsked) ownerReview.push('שאלה על שירות נוסף. יש לבדוק את הפרטים בשיחה לפני אישור.');
+  if (memory?.cancellationRequested) ownerReview.push('בקשת ביטול ממתינה לבדיקה ידנית.');
   const dimensions = new Set<number>();
   const dimensionIds = ['item.size', 'item.width', 'item.height', 'item.depth'];
   const missing = [...state.requirements.missingRequired, ...state.requirements.pendingReview];

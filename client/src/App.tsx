@@ -25,6 +25,7 @@ function guidance(session: Session) {
   const { customer: { lead, quote, nextQuestion }, actions } = owner;
   if (lead.status === 'HUMAN_HANDOFF') return { text: 'המשך הטיפול ידני מחוץ להדגמה.', short: 'טיפול ידני' };
   if (lead.status === 'LOST') return { text: 'הפנייה נסגרה.', short: 'הפנייה נסגרה' };
+  if (lead.conversation?.pendingChange) return { text: 'ממתינים לאישור השינוי מהלקוח.', short: 'בירור שינוי' };
   if (lead.status === 'WON' && quote?.status === 'ACCEPTED') {
     return { text: 'ההצעה אושרה. נותר לתאם את ההובלה.', short: 'לתיאום ידני' };
   }
@@ -140,8 +141,9 @@ function CustomerView({ session }: { session: Session }) {
   const [editing, setEditing] = useState(false);
   const status = state?.lead.status;
   const messages = state?.lead.messages ?? [];
-  const offering = status === 'QUOTE_SENT';
-  const done = status === 'WON';
+  const confirmingChange = !!state?.lead.conversation?.pendingChange;
+  const offering = !confirmingChange && status === 'QUOTE_SENT';
+  const done = !confirmingChange && status === 'WON';
   const review = owner?.actions.adjust || owner?.actions.approve || (owner?.actions.recalculate && !state?.nextQuestion);
   const compact = !!(review || offering || done);
   const showComposer = !compact || editing || !!text;
@@ -236,7 +238,7 @@ function CustomerView({ session }: { session: Session }) {
         <Feedback session={session} />
       </Transcript>
       <div id="customerFoot">
-        {state && !needsRefresh && (
+        {state && !needsRefresh && !confirmingChange && (
           <CustomerQuoteOverview
             key={state.quote?.id}
             state={state}

@@ -1,4 +1,4 @@
-import { createMoveItem } from '../createMoveItem.js';
+import { changeQuestion, names, type PendingChange } from './inventory.js';
 import type { Lead } from '../lead.js';
 import { selectNextQuestion } from '../requirements/nextQuestion.js';
 import type { NextQuestion, RequirementEvaluation } from '../requirements/types.js';
@@ -8,6 +8,7 @@ import { answerQuestion, type TurnSignals } from './turnSignals.js';
 
 type Ref = NextQuestion['requirements'][number];
 type FollowUp =
+  | { kind: 'change'; text: string }
   | { kind: 'regular'; itemIndex: number; text: string }
   | { kind: 'retry'; targets: Ref[]; text: string }
   | { kind: 'inclusion'; type: PossibleItem; text: string; retried: boolean };
@@ -18,32 +19,10 @@ export interface ConversationState {
   possibleItems: PossibleItem[];
   deferredItems: PossibleItem[];
   removalAsked?: boolean;
-}
-
-const names = { television: 'הטלוויזיה', wardrobe: 'הארון' };
-
-// Unknown inclusions are not inventory. An explicit answer to the active
-// inclusion question adds a real item subject to the normal support checks.
-export function updateInclusions(lead: Lead, signals: TurnSignals, reply: Reply) {
-  const memory: ConversationState = lead.conversation ?? { deferred: [], possibleItems: [], deferredItems: [] };
-  const item = reply.inclusion ?? (signals.excludeTV && memory.possibleItems.includes('television')
-    ? { type: 'television' as const, confirmed: false } : undefined);
-  if (item?.confirmed && !lead.moveDetails.items.some(entry => entry.type === item.type)) {
-    lead.moveDetails.items.push(createMoveItem(item.type));
-  }
-  const additions = signals.possible.filter(type => !memory.possibleItems.includes(type));
-  memory.possibleItems = [...memory.possibleItems, ...additions].filter(type =>
-    item?.type !== type && !lead.moveDetails.items.some(entry => entry.type === type));
-  memory.deferredItems = memory.deferredItems.filter(type =>
-    memory.possibleItems.includes(type) && !signals.possible.includes(type));
-  if (signals.removal) memory.removalAsked = true;
-  if (memory.possibleItems.length || memory.removalAsked) lead.conversation = memory;
-  if (item) return item.confirmed
-    ? 'הוספתי את ' + names[item.type] + ' לרשימה.'
-    : 'הבנתי, ' + names[item.type] + ' לא ברשימת ההובלה.';
-  if (additions.some(type => memory.possibleItems.includes(type))) {
-    return 'נשאר לברר אם להעביר גם את ' + additions.map(type => names[type]).join(' ואת ') + '.';
-  }
+  serviceAsked?: boolean;
+  callbackRequested?: boolean;
+  cancellationRequested?: boolean;
+  pendingChange?: PendingChange;
 }
 
 function retryQuestion(lead: Lead, first: Ref, original: string): string {
@@ -94,9 +73,9 @@ export function planTurn(
     }
   }
   if (deferred.length) postpone(deferred);
-  else if (signals.defer && remaining.length && !answer) {
+  else if (signals.defer && remaining.length) {
     postpone(remaining);
-    message = 'אפשר להמשיך. השארתי את הפרט החסר להשלמה בהמשך.';
+    message = [answer, 'אפשר להמשיך. השארתי את הפרט החסר להשלמה בהמשך.'].filter(Boolean).join(' ');
   }
   function choose() {
     return selectNextQuestion(evaluation.requirements.map(result =>
@@ -138,15 +117,27 @@ export function planTurn(
       memory.followUp = { kind: 'retry', targets: next.requirements, text: next.text };
     }
   }
+  // After answering a side request, resume with just one remaining location fact.
+  if (next && answer && unchanged && next.requirements.length > 1 &&
+    (signals.requests.has('callback') || signals.requests.has('service'))) {
+    const first = next.requirements[0];
+    if (first.id.startsWith('pickup.') || first.id.startsWith('dropoff.')) {
+      next = { text: retryQuestion(lead, first, next.text), requirements: [first] };
+    }
+  }
   if (signals.photoWhy && next?.requirements[0].id === 'item.photo') {
     next.text = 'יש לך מידות, או שנמשיך בלי תמונה?';
   }
   const candidate = memory.possibleItems.find(type => !memory.deferredItems.includes(type));
-  if (candidate && (!next || next.requirements[0]?.id === 'items')) {
+  if (memory.pendingChange) {
+    const question = changeQuestion(memory.pendingChange);
+    next = { text: question, requirements: [{ id: 'item.inclusion' }] };
+    memory.followUp = { kind: 'change', text: question };
+  } else if (candidate && (!next || next.requirements[0]?.id === 'items')) {
     const retry = prior?.kind === 'inclusion' && prior.type === candidate;
     if (retry && (prior.retried || signals.defer)) {
       memory.deferredItems.push(candidate);
-      message = 'נשאר לברר עם בעל העסק אם לכלול את ' + names[candidate] + ' לפני הצעת מחיר.';
+      message = [message, 'נשאר לברר עם בעל העסק אם לכלול את ' + names[candidate] + ' לפני הצעת מחיר.'].filter(Boolean).join(' ');
     } else {
       const question = retry
         ? 'לכלול את ' + names[candidate] + ' בהובלה? אפשר לענות כן או לא.'
@@ -155,7 +146,8 @@ export function planTurn(
       memory.followUp = { kind: 'inclusion', type: candidate, text: question, retried: retry };
     }
   }
-  if (memory.followUp || memory.deferred.length || memory.possibleItems.length || memory.removalAsked) {
+  if (memory.followUp || memory.deferred.length || memory.possibleItems.length || memory.removalAsked
+    || memory.callbackRequested || memory.serviceAsked || memory.cancellationRequested) {
     lead.conversation = memory;
   } else delete lead.conversation;
   evaluation.nextQuestion = next;

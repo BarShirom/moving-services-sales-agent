@@ -22,6 +22,7 @@ function ownerUpdate(owner: OwnerSnapshot) {
   const { lead, nextQuestion } = customer;
   const { requestedDate, items } = lead.moveDetails;
   const photo = owner.pendingPhotoItemIndices[0];
+  if (lead.conversation?.pendingChange && nextQuestion) return 'ממתינים לתשובת הלקוח לגבי שינוי בהובלה.';
   if (lead.status === 'HUMAN_HANDOFF')
     return owner.coordinationSummary?.status === 'REVIEW_REQUIRED'
       ? 'השינוי דורש בדיקה ידנית לפני תיאום. האישור הקודם נשמר.'
@@ -61,6 +62,7 @@ function ownerUpdate(owner: OwnerSnapshot) {
 function CompactUpdate({ owner }: { owner: OwnerSnapshot }) {
   const { currentQuote: quote, customer, pricingEvaluation: price } = owner;
   const { items, pickup, dropoff } = customer.lead.moveDetails;
+  if (customer.lead.conversation?.pendingChange) return <>{ownerUpdate(owner)}</>;
   if (customer.lead.status !== 'HUMAN_HANDOFF' && (quote?.status === 'SENT' || quote?.status === 'ACCEPTED')) {
     const amount = <bdi dir="ltr">₪{quote.approvedAmount.toLocaleString('he-IL')}</bdi>;
     return quote.status === 'SENT' ? <>הצעה בסך {amount} נשלחה ללקוח.</> : <>הלקוח אישר {amount}. יש לתאם מועד וצוות.</>;
@@ -133,7 +135,13 @@ export function OwnerView(props: OwnerProps) {
   const calculate = !review && actions.recalculate && !customer.nextQuestion;
   const active = !disabled && (review || calculate);
   const sent = status === 'QUOTE_SENT';
-  const done = status === 'WON';
+  const memory = customer.lead.conversation;
+  const done = status === 'WON' && !memory?.pendingChange;
+  const requests = [
+    memory?.callbackRequested && 'בקשה לחזרה טלפונית',
+    memory?.serviceAsked && 'בירור שירות נוסף',
+    memory?.cancellationRequested && 'בקשת ביטול לבדיקה',
+  ].filter(Boolean).join(' · ');
   const token = { leadId: customer.lead.id, revision: owner.revision };
   const label = {
     HUMAN_HANDOFF: 'טיפול ידני',
@@ -179,6 +187,7 @@ export function OwnerView(props: OwnerProps) {
           <AgentIcon />
           <div className="bubble">
             <span className="name">סוכן ההובלות</span>
+            {requests && <strong className="owner-requests">{requests}</strong>}
             <p className="owner-next-action" role="status">
               {update}
             </p>
@@ -194,7 +203,7 @@ export function OwnerView(props: OwnerProps) {
           <div className="update compactOwner">
             <AgentIcon />
             <div className="latest" role="status">
-              <CompactUpdate owner={owner} />
+              {requests ? <strong className="owner-requests">{requests}</strong> : <CompactUpdate owner={owner} />}
             </div>
           </div>
           {!review && !calculate && !done && (

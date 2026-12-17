@@ -236,13 +236,13 @@ export function useDemoSession() {
 
   async function send() {
     if (blocked || messageCooldown || !text.trim() || !state) return;
-    const quote = state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
+    const quote = !state.lead.conversation?.pendingChange && state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
     await run(snapshot, 'send', () => demoRequest('/message', text, quote));
   }
 
   async function acceptQuote() {
     const quote = state?.quote;
-    if (blocked || !state || !quote || quote.status !== 'SENT' || state.lead.status !== 'QUOTE_SENT' || quote.leadId !== state.lead.id) return;
+    if (blocked || !state || state.lead.conversation?.pendingChange || !quote || quote.status !== 'SENT' || state.lead.status !== 'QUOTE_SENT' || quote.leadId !== state.lead.id) return;
     const ok = await run(snapshot, 'accept', () => demoRequest('/message', 'מאשר', quote));
     if (ok && text.trim() && current.current?.customer.quote?.status === 'ACCEPTED') {
       setNotice('אישור ההצעה נשלח. טיוטת ההודעה נשמרה ולא נשלחה.');

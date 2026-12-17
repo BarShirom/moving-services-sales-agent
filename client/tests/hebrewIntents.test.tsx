@@ -1,0 +1,129 @@
+import '../../server/tests/offlineGuard.mjs';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ConversationMessages } from '../src/ConversationMessages';
+import { AgentState } from '../src/AgentState';
+import { OwnerView } from '../src/OwnerView';
+import { acceptCustomerResult, freshOwnerState, ownerSnapshot } from '../../server/src/demo/ownerWorkflow';
+import { processCustomerMessageWithExtractor } from '../../server/src/domain/conversation/processCustomerMessage';
+import { createAIExtractor } from '../../server/src/integrations/openai/extractMessageWithAI';
+import type { AIExtraction } from '../../server/src/integrations/openai/schema';
+
+// These are development examples. Only the injected transport knows the extracted moving facts.
+// Keep the intent list empty to exercise the fallback on both turns, even with no captured inventory.
+const opening = 'מעבירים מכונת כביסה אחת מהרצליה לרעננה. אולי נוסיף גם טלוויזיה. אפשר לנתק את המכונה מהמים?';
+const screen = 'המסך נשאר בבית, להוביל רק את המכונה.';
+const callback = 'אשמח שבעל העסק יתקשר אליי לגבי הניתוק.';
+const followUps = { screen, callback, combined: screen + ' ' + callback };
+
+const keep = { action: 'keep' } as const;
+const set = <T,>(value: T) => ({ action: 'set' as const, value });
+const location = (city?: string) => ({ city: city ? set(city) : keep, address: keep, floor: keep, elevator: keep });
+function facts(washer: 'none' | 'type' | 'one', route = false): AIExtraction {
+  return {
+    intents: [],
+    items: washer === 'none' ? [] : [{
+      type: 'washing_machine', quantity: washer === 'one' ? set(1) : keep,
+      sizeCategory: keep, photoStatus: keep, dimensionsAvailable: keep,
+      dimensions: { width: keep, height: keep, depth: keep }, requiresDisassembly: keep, requiresAssembly: keep,
+    }],
+    pickup: location(route ? 'הרצליה' : undefined),
+    dropoff: location(route ? 'רעננה' : undefined),
+    requestedDate: keep, requestedTime: keep, specialAccessNotes: keep,
+  };
+}
+
+type State = ReturnType<typeof freshOwnerState>;
+async function turn(state: State, text: string, output: AIExtraction) {
+  const { lead, nextQuestion } = state.customer;
+  let requests = 0;
+  const extractor = createAIExtractor({
+    env: {},
+    request: async () => {
+      requests++;
+      return { status: 'completed', output: [], output_parsed: structuredClone(output) };
+    },
+  });
+  const result = await processCustomerMessageWithExtractor(lead, text, {
+    lastQuestion: nextQuestion ?? undefined, referenceDate: '2026-12-17', extractor,
+  });
+  // A local-only reply can bypass the extractor only when it has no moving facts to update.
+  if (output.items.length) assert.equal(requests, 1);
+  else assert.ok(requests <= 1);
+  return acceptCustomerResult(state, result, new Date('2026-12-17T10:00:00Z'));
+}
+
+function render(state: State) {
+  const owner = ownerSnapshot(state);
+  const { lead, quote, responseText, nextQuestion } = owner.customer;
+  const never = () => { throw new Error('Rendering must not perform owner actions'); };
+  const ui = JSDOM.fragment(renderToStaticMarkup(<>
+    <ConversationMessages messages={lead.messages} quote={quote} />
+    <OwnerView owner={owner} disabled={false} error="" act={never} recalculate={never} refresh={never} onReset={never} />
+    <AgentState state={owner.customer} />
+  </>));
+  const reply = [...ui.querySelectorAll('.message.agent .message-text')].at(-1)?.textContent;
+  assert.equal(reply, responseText);
+  assert.ok(nextQuestion && reply.includes(nextQuestion.text));
+  assert.doesNotMatch(reply, /₪|ננתק|נחזור אלי|נתקשר אלי|העברתי ל|שלחתי ל/u);
+  assert.equal(lead.status, 'COLLECTING_INFORMATION');
+  assert.equal(owner.pricingEvaluation, null);
+  assert.equal(owner.quotes.length, 0);
+  assert.equal(owner.actions.approve || owner.actions.adjust || owner.actions.recalculate, false);
+  return ui;
+}
+
+function checkOwnerRequests(ui: DocumentFragment, callbackExpected: boolean) {
+  for (const selector of ['#ownerBody .owner-requests', '.compactOwner .latest .owner-requests', '.review-list']) {
+    const requests = ui.querySelector(selector)?.textContent;
+    assert.ok(requests, selector);
+    assert.match(requests, /שירות נוסף/u);
+    assert.equal(requests.includes('בקשה לחזרה'), callbackExpected, selector);
+  }
+}
+
+const openings = { full: facts('one', true), partial: facts('one'), empty: facts('none') };
+const updates = { empty: facts('none'), washerOnly: facts('type'), repeatKnownCount: facts('one') };
+for (const [level, initial] of Object.entries(openings)) {
+  for (const [kind, text] of Object.entries(followUps)) {
+    for (const [patch, update] of Object.entries(updates)) {
+      // A callback alone supplies no item facts. The count repeat is a sensitivity check on a known value.
+      if (kind === 'callback' && patch !== 'empty') continue;
+      if (patch === 'repeatKnownCount' && level !== 'full') continue;
+
+      test(`Hebrew customer and owner views: ${level} opening, ${kind}, ${patch} extraction`, async () => {
+        const first = await turn(freshOwnerState(), opening, initial);
+        assert.deepEqual(first.customer.lead.conversation?.possibleItems, ['television']);
+        assert.match(first.customer.responseText, /ניתוק|לנתק/u);
+        checkOwnerRequests(render(first), false);
+
+        const second = await turn(first, text, update);
+        const ui = render(second);
+        const { lead, requirements, responseText, nextQuestion } = second.customer;
+        const asksForCall = kind !== 'screen';
+        const stillPending = kind === 'callback';
+        assert.equal(lead.conversation?.callbackRequested === true, asksForCall);
+        assert.deepEqual(lead.conversation?.possibleItems ?? [], stillPending ? ['television'] : []);
+        assert.equal(requirements.missingRequired.some(r => r.id === 'item.inclusion'), stillPending);
+        assert.equal(ui.querySelector('.review-list')?.textContent?.includes('טלוויזיה') ?? false, stillPending);
+        if (!stillPending) {
+          assert.match(responseText, /לא ברשימת/u);
+          assert.ok(!nextQuestion?.requirements.some(r => r.id === 'item.inclusion'));
+          assert.doesNotMatch(ui.querySelector('.owner-next-action')!.textContent!, /טלוויזיה/u);
+        }
+        if (asksForCall) {
+          assert.match(responseText, /בקשת.*לחזרה/u);
+          assert.match(responseText, /בהדגמה/u);
+        }
+        checkOwnerRequests(ui, asksForCall);
+        const { moveDetails } = lead;
+        if (level !== 'empty') assert.deepEqual(moveDetails, first.customer.lead.moveDetails);
+        const expected = level !== 'empty' ? [['washing_machine', 1]] : patch === 'washerOnly' ? [['washing_machine', null]] : [];
+        assert.deepEqual(moveDetails.items.map(item => [item.type, item.quantity]), expected);
+        assert.equal(moveDetails.specialAccessNotes, null);
+      });
+    }
+  }
+}

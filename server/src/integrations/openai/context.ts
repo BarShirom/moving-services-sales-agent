@@ -1,6 +1,7 @@
 import { isNormalizedDate } from '../../domain/extraction/normalizeRequestedDate.js';
 import type { MessageExtractionInput } from '../../domain/conversation/processCustomerMessage.js';
 import { AIExtractionError } from './errors.js';
+import { INTENT_ITEMS } from './schema.js';
 
 export const EXTRACTION_CONTEXT_LIMITS = {
   latestMessageChars: 4_000,
@@ -28,6 +29,8 @@ export function buildExtractionContext({ lead, text, lastQuestion, referenceDate
     .map(({ sender, text: messageText }) => ({ sender, text: messageText }));
   const result = {
     currentLead: { moveDetails: structuredClone(lead.moveDetails) },
+    // Project just the finite vocabulary, never the full conversation or owner state.
+    pendingItems: INTENT_ITEMS.filter(type => lead.conversation?.possibleItems.some(item => item === type)),
     recentMessages,
     historyOmitted: lead.messages.length !== recentMessages.length,
     lastQuestion: lastQuestion ? structuredClone(lastQuestion) : null,

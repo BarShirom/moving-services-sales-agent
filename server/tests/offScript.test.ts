@@ -16,7 +16,7 @@ const correct = <T>(value: T) => ({ action: 'correct' as const, value });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 function empty(): AIExtraction {
   return { items: [], pickup: location(), dropoff: location(), requestedDate: keep(),
-    requestedTime: keep(), specialAccessNotes: keep() };
+    requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
 }
 function fridge(patch: Partial<AIExtraction['items'][number]> = {}): AIExtraction['items'][number] {
   return { type: 'refrigerator', quantity: keep(), sizeCategory: keep(),

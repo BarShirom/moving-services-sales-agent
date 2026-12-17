@@ -23,7 +23,7 @@ const privateSentinel = 'SYNTHETIC_PRIVATE_PAYLOAD_NEVER_LOG';
 const keep = () => ({ action: 'keep' as const });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 const empty = () => ({ items: [], pickup: location(), dropoff: location(),
-  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep() });
+  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [] });
 const input = () => ({ lead: createLead(), text: privateSentinel });
 const completed = (parsed: unknown = empty()): StructuredResponse =>
   ({ status: 'completed', output: [], output_parsed: parsed });

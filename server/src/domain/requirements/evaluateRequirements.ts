@@ -26,7 +26,7 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
   add('items', move.items.length > 0, 'מה צריך להעביר?');
   // A possible item has no inventory index or price yet. The dialogue policy
   // asks about one candidate at a time, after collecting the known items.
-  if (lead.conversation?.possibleItems.length) add('item.inclusion', false, null, { conditional: true });
+  if (lead.conversation?.pendingChange || lead.conversation?.possibleItems.length) add('item.inclusion', false, null, { conditional: true });
 
   // Location groups come first so a known item and cities lead to address questions.
   for (const side of ['pickup', 'dropoff'] as const) {

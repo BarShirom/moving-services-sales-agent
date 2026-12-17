@@ -1,7 +1,8 @@
 import { identifyConversationEvents } from './conversationEvents.js';
 import { targetedReply, type Reply } from './targetedReply.js';
-import { observeTurn, protectUncertainty, type TurnSignals } from './turnSignals.js';
-import { planTurn, updateInclusions } from './turnPolicy.js';
+import { answerQuestion, observeTurn, protectUncertainty, type TurnSignals } from './turnSignals.js';
+import { updateInventory } from './inventory.js';
+import { planTurn } from './turnPolicy.js';
 import { buildConversationResponse, handoffText, type ConversationResponse } from './buildConversationResponse.js';
 import { randomUUID } from 'node:crypto';
 import type { Lead } from '../lead.js';
@@ -32,8 +33,10 @@ function applyCustomerExtraction(
 ): ProcessCustomerMessageResult {
   const extraction = protectUncertainty(lead, reply.extraction, signals);
   const merged = mergeExtraction(lead, extraction);
+  // The merge copies move facts. Keep dialogue memory independent for before/after comparisons.
+  if (lead.conversation) merged.lead.conversation = structuredClone(lead.conversation);
   if (reply.unavailablePhoto !== undefined) merged.lead.moveDetails.items[reply.unavailablePhoto].photoStatus = 'NOT_AVAILABLE';
-  const inventory = updateInclusions(merged.lead, signals, reply);
+  const inventory = updateInventory(lead, merged.lead, signals, reply);
   const timestamp = new Date().toISOString();
   const withMessage: Lead = {
     ...merged.lead,
@@ -42,20 +45,25 @@ function applyCustomerExtraction(
   };
   const updatedLead = updateLeadReadiness(withMessage, context);
   const requirements = evaluateRequirements(updatedLead, context);
-  if (signals.human) {
+  const confirmedHandoff = reply.changeAnswer && lead.conversation?.pendingChange?.kind === 'human';
+  if (signals.human || confirmedHandoff || updatedLead.conversation?.cancellationRequested) {
     updatedLead.status = 'HUMAN_HANDOFF';
     if (updatedLead.conversation) delete updatedLead.conversation.followUp;
     requirements.nextQuestion = null;
-    return { lead: updatedLead, extraction, unappliedItems: merged.unappliedItems,
-      requirements, nextQuestion: null, responseText: handoffText };
+    const acknowledgement = [inventory, answerQuestion(signals)].filter(Boolean).join(' ') || undefined;
+    return { lead: updatedLead, extraction, unappliedItems: merged.unappliedItems, acknowledgement,
+      requirements, nextQuestion: null, responseText: [acknowledgement, handoffText].filter(Boolean).join(' ') };
   }
-  const events = identifyConversationEvents(lead, updatedLead, text, requirements, lastQuestion);
+  // Compare like rows when a confirmed removal shifts inventory indices.
+  const before = reply.changeAnswer && lead.conversation?.pendingChange?.kind === 'remove'
+    ? { ...lead, moveDetails: { ...lead.moveDetails, items: updatedLead.moveDetails.items } } : lead;
+  const events = identifyConversationEvents(before, updatedLead, text, requirements, lastQuestion);
   const guidance = planTurn(updatedLead, requirements, lastQuestion, events, reply, signals, text);
-  const acknowledgement = [guidance, inventory].filter(Boolean).join(' ') || undefined;
+  const acknowledgement = [inventory, guidance].filter(Boolean).join(' ') || undefined;
   return {
     lead: updatedLead, extraction, unappliedItems: merged.unappliedItems,
     requirements, nextQuestion: requirements.nextQuestion,
-    ...buildConversationResponse(updatedLead, requirements, acknowledgement, lead, events),
+    ...buildConversationResponse(updatedLead, requirements, acknowledgement, before, events),
   };
 }
 
@@ -83,5 +91,6 @@ export async function processCustomerMessageWithExtractor(
   const reply = local ?? { extraction: await options.extractor({
     lead: structuredClone(snapshot), text, referenceDate: options.referenceDate, lastQuestion: structuredClone(lastQuestion),
   }) };
-  return applyCustomerExtraction(snapshot, text, reply, context, signals, lastQuestion);
+  const combined = reply.extraction.intents?.length ? observeTurn(text, reply.extraction.intents) : signals;
+  return applyCustomerExtraction(snapshot, text, reply, context, combined, lastQuestion);
 }

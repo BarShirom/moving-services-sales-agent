@@ -4,12 +4,16 @@ import type { ExtractionResult } from '../extraction/types.js';
 import { REFRIGERATOR_SIZES } from '../extraction/patterns.js';
 import { extractDateReply } from './dateReply.js';
 import { applyUnavailablePhotoReply } from './photoReply.js';
+import { namedTarget } from './intents.js';
+import type { ItemType } from '../itemTypes.js';
 
 type Ref = NextQuestion['requirements'][number];
-export type PossibleItem = 'television' | 'wardrobe';
+export type PossibleItem = ItemType | 'television';
 export type Reply = {
   extraction: ExtractionResult;
   declinedCategory?: boolean;
+  changeAnswer?: boolean;
+  removalTarget?: PossibleItem;
   unavailablePhoto?: number;
   inclusion?: { type: PossibleItem; confirmed: boolean };
 };
@@ -33,12 +37,21 @@ function booleanAnswer(value: string) {
 export function targetedReply(
   lead: Lead, text: string, question?: NextQuestion, referenceDate?: string,
 ): Reply | undefined {
-  if (!question || !['READY_FOR_PRICING', 'COLLECTING_INFORMATION', 'AWAITING_REVIEW'].includes(lead.status)) return;
+  if (!question) return;
   const value = text.trim().replace(/[.!]+$/u, '').trim().replace(/\s+/gu, ' ');
   const answer = booleanAnswer(value);
   const pending = lead.conversation?.followUp;
   if (question.requirements.length !== 1) return;
   const ref = question.requirements[0];
+  if (pending?.kind === 'change' && question.text === pending.text && ref.id === 'item.inclusion'
+    && lead.conversation?.pendingChange) {
+    if (answer !== undefined) return { extraction: {}, changeAnswer: answer };
+    const target = namedTarget(value);
+    if (target && lead.conversation.pendingChange.kind === 'clarify') {
+      return { extraction: {}, removalTarget: target };
+    }
+  }
+  if (!['READY_FOR_PRICING', 'COLLECTING_INFORMATION', 'AWAITING_REVIEW'].includes(lead.status)) return;
   if (pending?.kind === 'inclusion' && question.text === pending.text && ref.id === 'item.inclusion'
     && lead.conversation?.possibleItems.includes(pending.type) && answer !== undefined) {
     return { extraction: {}, inclusion: { type: pending.type, confirmed: answer } };

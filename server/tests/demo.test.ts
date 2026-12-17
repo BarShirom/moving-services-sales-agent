@@ -179,7 +179,7 @@ for (const [date, expected] of [
       const context = JSON.parse(message.content);
       assert.equal(context.referenceDate, '2026-10-07');
       const data: import('../src/integrations/openai/schema.js').AIExtraction = {
-        items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+        items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
       };
       if (requests === 1) {
         data.items = ['refrigerator', 'box'].map(type => ({
@@ -305,7 +305,7 @@ test('reported conversation progresses through address, elevator, date and unava
     referenceDate = context.referenceDate;
     assert.match(referenceDate, /^\d{4}-\d{2}-\d{2}$/);
     const data: import('../src/integrations/openai/schema.js').AIExtraction = {
-      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
     };
     if (calls === 0) {
       data.items = ['refrigerator', 'box'].map(type => ({

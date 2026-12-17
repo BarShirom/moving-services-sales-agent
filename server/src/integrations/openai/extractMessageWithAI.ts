@@ -117,7 +117,11 @@ export function createAIExtractor(options: AIExtractorOptions = {}): AIExtractor
           throw new AIExtractionError('NO_STRUCTURED_OUTPUT', 'OpenAI refused or returned no complete structured extraction.');
         }
         diagnostic.stage('domain_validation');
-        try { return convertAIExtraction(response.output_parsed, snapshot.lead, { referenceDate: snapshot.referenceDate }); }
+        try {
+          return convertAIExtraction(response.output_parsed, snapshot.lead, {
+            referenceDate: snapshot.referenceDate, text: snapshot.text,
+          });
+        }
         catch (error) { diagnostic.capture(error); throw error; }
       };
       let extraction: ExtractionResult | undefined;
