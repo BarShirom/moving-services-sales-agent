@@ -189,12 +189,8 @@ for (const [date, expected] of [
         }));
         data.pickup = { city: set('רמת גן'), address: set('רחוב דוגמה 1'), floor: set(2), elevator: set(false) };
         data.dropoff = { city: set('תל אביב'), address: set('רחוב דוגמה 2'), floor: set(4), elevator: keep() };
-      } else if (requests === 2) {
-        assert.equal(context.latestCustomerMessage, 'לא');
-        assert.equal(context.lastQuestion.text, 'האם יש מעלית בכתובת הפריקה?');
-        data.dropoff.elevator = set(false);
       } else {
-        throw new Error('Simulated provider failure: date-only replies must not need the provider');
+        throw new Error('Targeted elevator and date replies must not need the provider');
       }
       return { status: 'completed', output: [], output_parsed: data };
     } });
@@ -206,6 +202,7 @@ for (const [date, expected] of [
     const noResponse = await api.post('message', { message: 'לא' });
     assert.equal(noResponse.status, 200);
     const before = await noResponse.json() as DemoSnapshot;
+    assert.equal(requests, 1);
     assert.equal(before.nextQuestion?.text, 'באיזה תאריך תרצו לבצע את ההובלה?');
     assert.equal(before.lead.moveDetails.dropoff.elevator, false);
 
@@ -324,11 +321,7 @@ test('reported conversation progresses through address, elevator, date and unava
       assert.equal(context.lastQuestion.requirements[0].id, 'dropoff.address');
       data.dropoff.address = set('רוטשילד 1');
       data.dropoff.floor = set(1);
-    } else if (calls === 2) {
-      assert.equal(context.latestCustomerMessage, 'לא');
-      assert.equal(context.lastQuestion.requirements[0].id, 'dropoff.elevator');
-      data.dropoff.elevator = set(false);
-    } else { assert.fail('Date-only replies and photo refusal should not call the model'); }
+    } else { assert.fail('Elevator, date-only replies and photo refusal should not call the model'); }
     calls++;
     return { status: 'completed', output: [], output_parsed: data };
   } });
@@ -346,7 +339,7 @@ test('reported conversation progresses through address, elevator, date and unava
     assert.equal(result.lead.messages.at(-1)?.text, result.responseText);
     if (message === '16/09') assert.equal(result.nextQuestion?.requirements[0].id, 'item.photo');
   }
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   assert.equal(result.lead.moveDetails.requestedDate, normalizeRequestedDate('16/09', referenceDate));
   assert.equal(result.lead.moveDetails.items[0].photoStatus, 'NOT_AVAILABLE');
   assert.equal(result.lead.moveDetails.items[1].quantity, 15);

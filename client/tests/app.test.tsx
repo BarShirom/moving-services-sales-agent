@@ -450,6 +450,33 @@ test('recorded offline messages update both panels, with one owner read per cust
   assert.match(owner().textContent!, /1,200/);
 });
 
+test('possible TV and appliance removal stay in owner review until the TV is confirmed for manual pricing', async t => {
+  const initial = freshOwnerState();
+  const text = 'עשרה ארגזים ואולי טלוויזיה בתל אביב מרחוב דוגמה א 11 לרחוב דוגמה ב 22, בשני הצדדים קרקע בלי מעלית, 5/1/2027. אתם לוקחים גם את המקרר הישן?';
+  const ground = { city: 'תל אביב', floor: 0, elevator: false };
+  const result = await processCustomerMessageWithExtractor(initial.customer.lead, text, {
+    extractor: () => ({ moveDetails: { items: [{ type: 'box', quantity: 10 }], requestedDate: '2027-01-05',
+      pickup: { ...ground, address: 'רחוב דוגמה א 11' }, dropoff: { ...ground, address: 'רחוב דוגמה ב 22' } } }),
+    lastQuestion: initial.customer.nextQuestion!, referenceDate: '2026-12-17',
+  });
+  const transport = ownerTransport(acceptCustomerResult(initial, result));
+  const container = await mount(t, transport.fetch);
+  assert.equal(container.querySelector('.approve-button'), null);
+  const details = await openDetails(container);
+  assert.doesNotMatch(visibleText(details, '.items-list'), /טלוויזיה/);
+  assert.match(visibleText(details, '.review-list'), /טלוויזיה.*לברר אם לכלול/);
+  assert.match(visibleText(details, '.review-list'), /פינוי פריט ישן.*טרם אושר/);
+  await closeDialog(container);
+
+  await draft(container, 'כן');
+  await click(container, '.send-button');
+  assert.match(visibleText(container, '.owner .items'), /טלוויזיה/);
+  const review = await openReview(container);
+  assert.match(visibleText(review, '.finalization-omissions'), /טלוויזיה.*תמחור ידני/);
+  assert.match(visibleText(review, '.review-fields'), /פינוי פריט ישן.*אינו כלול בהצעה/);
+  assert.doesNotMatch(visibleText(container, '.customer'), /לברר אם לכלול|תמחור ידני|אינו כלול בהצעה/);
+});
+
 test('both owner labels use the actual partial subtotal when box quantity changes', async t => {
   const transport = await partialQuoteTransport(25);
   const subtotal = transport.current.pricingEvaluation!.suggestedAmount!;

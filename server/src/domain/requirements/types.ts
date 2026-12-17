@@ -1,5 +1,6 @@
 export type RequirementId =
   | 'items'
+  | 'item.inclusion'
   | `${'pickup' | 'dropoff'}.${'city' | 'address' | 'floor' | 'elevator'}`
   | 'requestedDate'
   | 'specialAccessNotes'

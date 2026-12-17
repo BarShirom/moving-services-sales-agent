@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createLead } from '../domain/createLead.js';
 import { createMoveItem } from '../domain/createMoveItem.js';
 import { evaluateRequirements } from '../domain/requirements/evaluateRequirements.js';
-import { buildConversationResponse } from '../domain/conversation/buildConversationResponse.js';
+import { buildConversationResponse, handoffText } from '../domain/conversation/buildConversationResponse.js';
 import { buildPricingInput, isPricingEvaluationCurrent } from '../domain/pricing/buildPricingInput.js';
 import { calculatePrice } from '../domain/pricing/calculatePrice.js';
 import { ownerActionSchema, OwnerWorkflowError, type OwnerAction, type ReviewToken } from '../domain/ownerReview/types.js';
@@ -13,7 +13,7 @@ import type { CustomerQuoteRecord, QuoteToken } from '../domain/quote/types.js';
 import type { DemoSnapshot } from './types.js';
 import type { OwnerDemoState, OwnerSnapshot } from './ownerTypes.js';
 
-export const handoffText = 'האוטומציה בהדגמה נעצרה. המשך הטיפול נעשה ידנית מחוץ להדגמה. פרטים והודעות נוספות נשמרים רק בשיחת ההדגמה הזמנית, ואינם נשלחים לנציג.';
+export { handoffText };
 export function freshOwnerState(): OwnerDemoState {
   const lead = createLead();
   const requirements = evaluateRequirements(lead);
@@ -38,7 +38,7 @@ function invalidateSentQuote(state: OwnerDemoState): void {
   syncCustomerQuote(state);
 }
 function unresolvedDetails(state: OwnerDemoState): string[] {
-  const names: Record<string, string> = { refrigerator: 'מקרר', box: 'ארגזים', wardrobe: 'ארון', dresser: 'שידה', bed: 'מיטה', washing_machine: 'מכונת כביסה' };
+  const names: Record<string, string> = { refrigerator: 'מקרר', box: 'ארגזים', wardrobe: 'ארון', dresser: 'שידה', bed: 'מיטה', washing_machine: 'מכונת כביסה', television: 'טלוויזיה' };
   const itemName = (index?: number) => index === undefined ? 'ההובלה' : names[state.customer.lead.moveDetails.items[index]?.type ?? ''] ?? `פריט ${index + 1}`;
   const titles: Record<string, string> = {
     'item.support': 'תמחור ההובלה דורש החלטת בעל העסק', 'item.photo': 'תמונה לא התקבלה',
@@ -49,6 +49,7 @@ function unresolvedDetails(state: OwnerDemoState): string[] {
     ITEM_DIMENSIONS: 'מידות נשארו להשלמה', UNSUPPORTED_ITEM_ACCESS: 'עבודת גישה ומדרגות בתמחור ידני', DISTANCE: 'מרחק הנסיעה לא חושב',
     FLOORS: 'עבודת המדרגות לא חושבה', BOXES: 'נפח הארגזים דורש תמחור ידני', SPECIAL_DIFFICULTY: 'קשיי גישה דורשים בדיקה', EXTRA_STOP_ACCESS: 'גישה בנקודות נוספות דורשת בדיקה' };
   return [...new Set([
+    ...(state.customer.lead.conversation?.removalAsked ? ['פינוי פריט ישן נשאל בנפרד ואינו מאושר בהצעה'] : []),
     ...[...state.customer.requirements.missingRequired, ...state.customer.requirements.pendingReview]
       .map(requirement => `${itemName(requirement.itemIndex)}: ${titles[requirement.id] ?? 'פרטים דורשים בדיקת בעל העסק'}`),
     ...(state.pricingEvaluation?.omittedComponents ?? []).map(part => `${itemName(part.itemIndex)}: ${omitted[part.code] ?? 'רכיב דורש תמחור ידני'}`),
@@ -62,7 +63,8 @@ export function ownerSnapshot(state: OwnerDemoState): OwnerSnapshot {
   const status = state.customer.lead.status;
   const active = !['HUMAN_HANDOFF', 'WON', 'LOST'].includes(status);
   const stale = isStale(state);
-  const reviewable = active && status === 'AWAITING_REVIEW' && !!state.pricingEvaluation && !stale && !state.pendingOwnerQuestion;
+  const inventoryPending = !!state.customer.lead.conversation?.possibleItems.length;
+  const reviewable = active && !inventoryPending && status === 'AWAITING_REVIEW' && !!state.pricingEvaluation && !stale && !state.pendingOwnerQuestion;
   const missing = state.customer.requirements.missingRequired;
   const manualOnly = missing.length > 0 && missing.every(requirement =>
     requirement.id === 'item.support' || requirement.availability === 'TEMPORARILY_UNAVAILABLE'
@@ -81,7 +83,7 @@ export function ownerSnapshot(state: OwnerDemoState): OwnerSnapshot {
     actions: { approve: reviewable && state.pricingEvaluation!.completeness === 'COMPLETE_RECOMMENDATION'
       && state.pricingEvaluation!.suggestedAmount !== null && state.pricingEvaluation!.suggestedAmount > 0, adjust: reviewable,
       requestMoreInfo: active, takeOver: active,
-      recalculate: active && status !== 'QUOTE_SENT' && !state.pendingOwnerQuestion && (state.customer.requirements.readyForPricing || manualOnly) },
+      recalculate: active && !inventoryPending && status !== 'QUOTE_SENT' && !state.pendingOwnerQuestion && (state.customer.requirements.readyForPricing || manualOnly) },
   });
 }
 export function assertReviewToken(state: OwnerDemoState, token: ReviewToken): void {
@@ -150,6 +152,7 @@ export function applyOwnerAction(state: OwnerDemoState, input: OwnerAction, now:
     reviewedPhotoItemIndices,
   };
   next.reviews.push(review);
+  if (next.customer.lead.conversation) delete next.customer.lead.conversation.followUp;
   delete next.customer.acknowledgement;
   next.customer.nextQuestion = null;
   if (approvedAmount !== null) {
@@ -195,6 +198,11 @@ export function handleQuoteReply(
   const quote = currentQuote(state);
   if (!quote || state.customer.lead.status === 'HUMAN_HANDOFF') return null;
   const acceptance = isQuoteAcceptance(text);
+  // An old quote button must not answer a new inventory or size confirmation.
+  const followUp = state.customer.lead.conversation?.followUp;
+  if (expected && acceptance && (followUp?.kind === 'inclusion' || followUp?.kind === 'regular')) {
+    throw new OwnerWorkflowError('STALE_REVIEW', 'הצעת המחיר השתנתה. יש לרענן את השיחה לפני האישור.');
+  }
   if (state.pendingOwnerQuestion || (state.customer.nextQuestion && state.customer.nextQuestion.text !== quoteAcceptanceQuestion)) {
     return null; // An affirmative to an actual collection/owner question is not a quote reply.
   }
@@ -260,10 +268,20 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
   next.pendingOwnerQuestion = null;
   const quote = currentQuote(next);
   const latestText = result.lead.messages.filter(message => message.sender === 'CUSTOMER').at(-1)?.text ?? '';
+  if (result.lead.status === 'HUMAN_HANDOFF') {
+    invalidateSentQuote(next);
+    if (next.coordinationSummary && quote && quote.scopeFingerprint !== quoteScopeFingerprint(result.lead.moveDetails)) {
+      next.coordinationSummary.status = 'REVIEW_REQUIRED';
+    }
+    append(next, handoffText, 'AGENT', now.toISOString());
+    next.revision++;
+    return next;
+  }
   // Material-looking questions were sent through extraction first. If no new fact
   // could be represented, their unanswered condition still blocks acceptance.
   const unresolvedReply = isConditionalQuoteReply(latestText) || /[?？]/u.test(latestText);
-  const changedScope = quote !== null && quote.scopeFingerprint !== quoteScopeFingerprint(next.customer.lead.moveDetails);
+  const changedScope = quote !== null && (quote.scopeFingerprint !== quoteScopeFingerprint(next.customer.lead.moveDetails)
+    || !!result.lead.conversation?.possibleItems.length);
   if (quote && (quote.status === 'SENT' || quote.status === 'ACCEPTED')) {
     if (changedScope || unresolvedReply) {
       invalidateSentQuote(next);
@@ -305,13 +323,15 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
     }
     if (state.customer.lead.status === 'QUOTE_SENT') next.customer.responseText = 'הפרטים השתנו, הצעת המחיר הקודמת דורשת אישור מחדש. ' + next.customer.responseText;
   }
-  if (['AWAITING_REVIEW', 'READY_FOR_PRICING'].includes(next.customer.lead.status) && !next.customer.nextQuestion) {
+  if (['AWAITING_REVIEW', 'READY_FOR_PRICING'].includes(next.customer.lead.status) && !next.customer.nextQuestion
+    && !next.customer.lead.conversation?.possibleItems.length) {
     const reviewResponse = [next.customer.acknowledgement, 'הפרטים ממתינים לבדיקה ותמחור אצל בעל העסק.'].filter(Boolean).join(' ');
     next.customer.responseText = state.customer.lead.status === 'QUOTE_SENT'
       ? 'הפרטים השתנו, הצעת המחיר הקודמת דורשת אישור מחדש. ' + reviewResponse : reviewResponse;
   }
   next.revision++;
-  if (!next.pricingEvaluation && ((result.requirements.readyForPricing && next.customer.lead.status === 'READY_FOR_PRICING')
+  if (!next.pricingEvaluation && !next.customer.lead.conversation?.possibleItems.length
+    && ((result.requirements.readyForPricing && next.customer.lead.status === 'READY_FOR_PRICING')
     || (next.customer.lead.status === 'COLLECTING_INFORMATION' && !next.customer.nextQuestion && ownerSnapshot(next).actions.recalculate))) next = generatePricing(next, now);
   syncCustomerQuote(next);
   append(next, next.customer.responseText, 'AGENT', now.toISOString());

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { OwnerSnapshot, OwnerAction } from './api';
 import { AgentState } from './AgentState';
-import { presentRequirements, requirementLabels, itemLabel } from './leadPresentation';
+import { presentRequirements, requirementLabels, itemLabel, itemNames } from './leadPresentation';
 import { QuoteOverview } from './QuoteOverview';
 import { ownerMoney as money, quoteMoney } from './displayFormatting';
 import { OwnerPricingCard, PriceSummary } from './OwnerPricingCard';
@@ -30,6 +30,8 @@ function ownerUpdate(owner: OwnerSnapshot) {
   if (quote?.status === 'ACCEPTED') return 'הלקוח אישר את ההצעה. נשאר לתאם איתו מועד וצוות.';
   if (quote?.status === 'SENT') return 'ההצעה שלך נשלחה ללקוח בהדגמה. נמתין לאישור שלו.';
   if (owner.pendingOwnerQuestion) return 'השאלה נשלחה. ממתינים לתשובת הלקוח.';
+  const candidate = lead.conversation?.possibleItems[0];
+  if (candidate) return 'צריך לברר עם הלקוח אם לכלול גם ' + itemNames[candidate] + ' בהובלה.';
   if (owner.pricingStale && actions.recalculate) return 'הפרטים השתנו. יש לחשב מחדש לפני אישור המחיר.';
   if (actions.approve || actions.adjust) {
     const missing = photo !== undefined && 'חסרה תמונה של ' + itemLabel(items, photo, true);

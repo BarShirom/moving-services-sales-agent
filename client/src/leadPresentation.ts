@@ -37,13 +37,16 @@ export function statusLabel(state: DemoSnapshot): string {
 }
 
 export const itemNames: Record<string, string> = {
+  television: 'טלוויזיה',
   refrigerator: 'מקרר', box: 'ארגזים', washing_machine: 'מכונת כביסה', wardrobe: 'ארון', bed: 'מיטה', dresser: 'שידה',
 };
 const namedItems: Record<string, string> = {
+  television: 'הטלוויזיה',
   refrigerator: 'המקרר', box: 'הארגזים', washing_machine: 'מכונת הכביסה', wardrobe: 'הארון', bed: 'המיטה', dresser: 'השידה',
 };
 export const requirementLabels: Record<string, string> = {
   items: 'פריטים להובלה', 'pickup.city': 'עיר האיסוף', 'pickup.address': 'כתובת האיסוף',
+  'item.inclusion': 'אישור רשימת הפריטים',
   'pickup.floor': 'קומת האיסוף', 'pickup.elevator': 'מעלית באיסוף',
   'dropoff.city': 'עיר הפריקה', 'dropoff.address': 'כתובת הפריקה',
   'dropoff.floor': 'קומת הפריקה', 'dropoff.elevator': 'מעלית בפריקה',
@@ -62,7 +65,7 @@ export function itemLabel(items: MoveItem[], index: number, definite = false): s
 
 export function itemPricingReviewLabel(items: MoveItem[], index: number): string {
   const type = items[index]?.type;
-  const verb = type === 'box' ? 'דורשים' : ['dresser', 'bed', 'washing_machine'].includes(type ?? '') ? 'דורשת' : 'דורש';
+  const verb = type === 'box' ? 'דורשים' : ['dresser', 'bed', 'washing_machine', 'television'].includes(type ?? '') ? 'דורשת' : 'דורש';
   return `${itemLabel(items, index)}: ${verb} בדיקת תמחור`;
 }
 
@@ -79,6 +82,10 @@ export function presentRequirements(state: DemoSnapshot): { customerMissing: str
   const items = state.lead.moveDetails.items;
   const customerMissing: string[] = [];
   const ownerReview: string[] = [];
+  for (const type of state.lead.conversation?.possibleItems ?? []) {
+    ownerReview.push(`${itemNames[type]}: יש לברר אם לכלול בהובלה לפני הצעת מחיר`);
+  }
+  if (state.lead.conversation?.removalAsked) ownerReview.push('נשאלה שאלה על פינוי פריט ישן. השירות טרם אושר.');
   const dimensions = new Set<number>();
   const dimensionIds = ['item.size', 'item.width', 'item.height', 'item.depth'];
   const missing = [...state.requirements.missingRequired, ...state.requirements.pendingReview];

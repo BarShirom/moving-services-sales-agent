@@ -221,8 +221,7 @@ test('HTTP wardrobe loop retains services and pending dimensions through collect
       pickup: { city: 'רמת גן', address: 'רחוב דוגמה א 20', floor: 2, elevator: false }, dropoff: { city: 'תל אביב' },
     } };
     if (calls === 2) return { moveDetails: { dropoff: { address: 'רחוב דוגמה ב 12', floor: 3 } } };
-    if (calls === 3) { assert.equal(input.text, 'לא'); return { moveDetails: { dropoff: { elevator: false } } }; }
-    if (calls === 4) return compound(input);
+    if (calls === 3) return compound(input);
     return {};
   }, () => new Date('2026-10-07T09:00:00Z'));
   for (const message of [
@@ -230,6 +229,7 @@ test('HTTP wardrobe loop retains services and pending dimensions through collect
     'רחוב דוגמה ב 12, קומה 3', 'לא', '09/10',
   ]) assert.equal((await app.post('/message', { message })).status, 200);
   const before = await app.get<DemoSnapshot>();
+  assert.equal(before.lead.moveDetails.dropoff.elevator, false);
   assert.equal(before.lead.moveDetails.requestedDate, '2026-10-09');
   const response = await app.post('/message', { message: 'אין לי כרגע את המידות ודרוש פירוק ואחר כך גם הרכבה.' });
   assert.equal(response.status, 200);

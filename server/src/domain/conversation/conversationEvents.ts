@@ -31,7 +31,9 @@ function facts(lead: Lead): Fact[] {
       ['type', 'type', 'סוג'], ['quantity', 'quantity', 'כמות'], ['sizeCategory', 'size', 'גודל'],
       ['requiresDisassembly', 'disassembly', 'הצורך בפירוק'], ['requiresAssembly', 'assembly', 'הצורך בהרכבה'],
     ] as const) {
-      result.push({ id: `item.${id}`, itemIndex, label: `${label} פריט ${itemIndex + 1}`, value: item[field] });
+      const target = item.type === 'refrigerator' && move.items.filter(other => other.type === item.type).length === 1
+        ? 'המקרר' : `פריט ${itemIndex + 1}`;
+      result.push({ id: `item.${id}`, itemIndex, label: `${label} ${target}`, value: item[field] });
     }
     for (const [axis, label] of [['width', 'רוחב'], ['height', 'גובה'], ['depth', 'עומק']] as const) {
       result.push({ id: `item.${axis}`, itemIndex, label: `${label} פריט ${itemIndex + 1}`, value: item.dimensions[axis] });
@@ -97,7 +99,9 @@ export function acknowledgeEvent(event: ConversationEvent): string | undefined {
       // This event changes the question wording, without satisfying or removing it.
       return undefined;
     case 'CORRECTION_APPLIED': {
-      const value = typeof event.value === 'boolean' ? (event.value ? 'כן' : 'לא') : event.value;
+      const sizes: Record<string, string> = { SMALL: 'קטן', REGULAR: 'רגיל', LARGE: 'גדול', FOUR_DOOR: 'ארבע דלתות' };
+      const value = typeof event.value === 'boolean' ? (event.value ? 'כן' : 'לא')
+        : event.label.startsWith('גודל') ? sizes[event.value] ?? event.value : event.value;
       return `הבנתי, עדכנתי את ${event.label} ל-${value}.`;
     }
     case 'ACCESS_DIFFICULTY_RECORDED':

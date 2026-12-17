@@ -127,6 +127,56 @@ Successful unresolved date replies ask for a full day/month/year date while keep
 
 The actual displayed question provides context for short replies. Unavailable-photo replies preserve `NOT_AVAILABLE`, and temporary measurement unavailability leaves dimensions missing while avoiding a repeat loop. Corrections and extra information are acknowledged through deterministic response composition; no additional model call is made just to phrase the reply.
 
+### Conversation walkthrough
+
+From the repository root, run `npm run build` followed by `npm run demo:conversation --workspace server`.
+Open [the local walkthrough](http://localhost:3102/). Start a fresh conversation and paste each line separately.
+The addresses are fictional. The clock is fixed to 17 December 2026 in Israel.
+
+```text
+היי, צריך העברה מרחוב דוגמה א 11 לרחוב דוגמה ב 22. מכונת כביסה, מקרר, טלוויה ועשרה ארגזים
+תל אביב קומה 3
+לא
+בתל אביב בקומה 4 עם מעלית
+05/01
+בינוני
+כן
+אין לי כרגע
+כן
+```
+
+After `05/01`, verify 5 January 2027. The first `כן` confirms the regular refrigerator size.
+The second includes the TV for manual pricing. Verify both endpoints and the missing photo in the owner panel.
+The partial subtotal omits unsupported or unresolved costs. Enter an illustrative whole-job amount, check the
+required declarations, send the quote, then explicitly accept as the customer. Coordination remains manual.
+
+On another run, replace the first `כן` with `גודל בינוני`. The size should stay open. Try
+`מקרר רגיל, ואגב טעיתי, באיסוף קומה 2` to resolve the size and correct the floor together.
+The walkthrough injects the [development examples](../server/src/evals/conversationRecoveryCases.ts).
+Unlisted messages that reach extraction return an empty update. This lets you test recovery without
+a provider. Use the original port 3101 fixture for the UI example button and its separate scripted route.
+
+### How a turn advances
+
+1. The session handles existing handoffs and current quote replies first. A new customer request for a
+   person stops automation in the demo. It sends nothing externally.
+2. The [targeted reply handler](../server/src/domain/conversation/targetedReply.ts) uses the displayed question
+   and the exact endpoint or item. Short, clear replies can be handled locally. Compound answers go through the
+   existing bounded extraction path once. The model proposes facts only. Failed calls leave the session untouched.
+3. After merging, [turn selection](../server/src/domain/conversation/turnPolicy.ts) compares the asked requirements
+   with the remaining missing facts. A focused clarification or a deferral changes what the agent asks next.
+   Deferred requirements stay missing. The session holds clarification state on the lead, outside pricing inputs.
+   The original wording stays in the conversation. A later explicit answer or reset clears the pending context.
+4. The [tariff evidence](../data/evals/PRICING_EVIDENCE.md) gives no automatic equivalence for informal
+   refrigerator descriptions. An affirmative can resolve the regular category only while that confirmation is active.
+   Possible TVs and tentative wardrobes block pricing until clarified. A confirmed TV uses the existing unsupported
+   item and omitted-cost checks. A request for old-appliance removal is flagged for owner review without a service promise.
+
+Run `node server/dist/evals/conversationRecoveryMetrics.js --show-turns` after building for the
+[matched offline comparison](../data/evals/README.md#multi-turn-recovery-checks). It covers workflow behavior
+with injected updates. Live extraction quality, other item spellings and broader service questions remain unverified.
+These changes require the server. A standalone frontend release cannot activate them.
+
 ## Requirements and collection
 
 Requirements are derived from current Lead state and item/context policy. They distinguish `PRICING` from `REVIEW` stages and `MISSING`, `SATISFIED`, `NOT_APPLICABLE` statuses. They are not a persisted missing-fields list.

@@ -74,6 +74,12 @@ Do not let the coverage check override negation or uncertain existence; coverage
 
 Refrigerator sizeCategory only: קטן SMALL, רגיל REGULAR, גדול LARGE,
 ארבע דלתות or 4 דלתות FOUR_DOOR. Never set sizeCategory on another item type.
+An informal size description, negation or choice between sizes is not a tariff category.
+Keep sizeCategory until an explicit supported size is confirmed. Keep other stated facts.
+An answer about elevator existence is independent from whether the item fits. If the lift
+exists but the item cannot fit, record the lift as present and the access constraint separately.
+Questions about service, disposal or availability do not add items or confirm dates.
+Never substitute an unsupported item for a supported type. Preserve all other facts.
 Dimensions: width/height/depth in centimeters. Use centimeters for bare axis-labelled measurements;
 convert explicit meters to centimeters and millimeters to centimeters. Labels can precede or follow numbers:
 "70 רוחב, 180 גובה, 70 עומק" and "רוחב 70 גובה 180 עומק 70" give width=70, height=180, depth=70.

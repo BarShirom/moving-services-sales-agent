@@ -1,8 +1,8 @@
-import { identifyConversationEvents, sameRequirement } from './conversationEvents.js';
-import { selectNextQuestion } from '../requirements/nextQuestion.js';
-import { applyUnavailablePhotoReply } from './photoReply.js';
-import { extractDateReply } from './dateReply.js';
-import { buildConversationResponse, type ConversationResponse } from './buildConversationResponse.js';
+import { identifyConversationEvents } from './conversationEvents.js';
+import { targetedReply, type Reply } from './targetedReply.js';
+import { observeTurn, protectUncertainty, type TurnSignals } from './turnSignals.js';
+import { planTurn, updateInclusions } from './turnPolicy.js';
+import { buildConversationResponse, handoffText, type ConversationResponse } from './buildConversationResponse.js';
 import { randomUUID } from 'node:crypto';
 import type { Lead } from '../lead.js';
 import { extractMessage } from '../extraction/extractMessage.js';
@@ -23,14 +23,17 @@ export function processCustomerMessage(
   lead: Lead, text: string, context: RequirementContext = {},
 ): ProcessCustomerMessageResult {
   const extraction = extractMessage(text);
-  return applyCustomerExtraction(lead, text, extraction, context);
+  return applyCustomerExtraction(structuredClone(lead), text, { extraction }, context, observeTurn(text));
 }
 
 // Shared orchestration for synchronous and asynchronous extractors.
 function applyCustomerExtraction(
-  lead: Lead, text: string, extraction: ExtractionResult, context: RequirementContext, acknowledgement?: string, lastQuestion?: NextQuestion,
+  lead: Lead, text: string, reply: Reply, context: RequirementContext, signals: TurnSignals, lastQuestion?: NextQuestion,
 ): ProcessCustomerMessageResult {
+  const extraction = protectUncertainty(lead, reply.extraction, signals);
   const merged = mergeExtraction(lead, extraction);
+  if (reply.unavailablePhoto !== undefined) merged.lead.moveDetails.items[reply.unavailablePhoto].photoStatus = 'NOT_AVAILABLE';
+  const inventory = updateInclusions(merged.lead, signals, reply);
   const timestamp = new Date().toISOString();
   const withMessage: Lead = {
     ...merged.lead,
@@ -39,13 +42,16 @@ function applyCustomerExtraction(
   };
   const updatedLead = updateLeadReadiness(withMessage, context);
   const requirements = evaluateRequirements(updatedLead, context);
-  const events = identifyConversationEvents(lead, updatedLead, text, requirements, lastQuestion);
-  const deferred = events.flatMap(event => event.type === 'CUSTOMER_WILL_CONFIRM_LATER' ? event.requirements : []);
-  if (deferred.length) {
-    // Only change this turn's selected question. Missing facts, policy and readiness stay intact.
-    requirements.nextQuestion = selectNextQuestion(requirements.requirements.map(result =>
-      deferred.some(ref => sameRequirement(ref, result)) ? { ...result, question: null } : result));
+  if (signals.human) {
+    updatedLead.status = 'HUMAN_HANDOFF';
+    if (updatedLead.conversation) delete updatedLead.conversation.followUp;
+    requirements.nextQuestion = null;
+    return { lead: updatedLead, extraction, unappliedItems: merged.unappliedItems,
+      requirements, nextQuestion: null, responseText: handoffText };
   }
+  const events = identifyConversationEvents(lead, updatedLead, text, requirements, lastQuestion);
+  const guidance = planTurn(updatedLead, requirements, lastQuestion, events, reply, signals, text);
+  const acknowledgement = [guidance, inventory].filter(Boolean).join(' ') || undefined;
   return {
     lead: updatedLead, extraction, unappliedItems: merged.unappliedItems,
     requirements, nextQuestion: requirements.nextQuestion,
@@ -71,17 +77,11 @@ export async function processCustomerMessageWithExtractor(
   // Snapshot before awaiting; an extractor cannot mutate the caller's lead or merge target.
   const snapshot = structuredClone(lead);
   const context = structuredClone(options.requirementsContext ?? {});
-  const dateReply = extractDateReply(snapshot, text, options.lastQuestion, options.referenceDate);
-  if (dateReply) {
-    return applyCustomerExtraction(snapshot, text, dateReply, context, undefined, options.lastQuestion);
-  }
-  const photoReply = applyUnavailablePhotoReply(snapshot, text, options.lastQuestion);
-  if (photoReply) {
-    return applyCustomerExtraction(photoReply.lead, text, {}, context, photoReply.acknowledgement, options.lastQuestion);
-  }
-  const extraction = await options.extractor({
-    lead: structuredClone(snapshot), text, referenceDate: options.referenceDate,
-    lastQuestion: options.lastQuestion ? structuredClone(options.lastQuestion) : undefined,
-  });
-  return applyCustomerExtraction(snapshot, text, extraction, context, undefined, options.lastQuestion);
+  const lastQuestion = structuredClone(options.lastQuestion);
+  const signals = observeTurn(text);
+  const local = signals.standalone ? { extraction: {} } : targetedReply(snapshot, text, lastQuestion, options.referenceDate);
+  const reply = local ?? { extraction: await options.extractor({
+    lead: structuredClone(snapshot), text, referenceDate: options.referenceDate, lastQuestion: structuredClone(lastQuestion),
+  }) };
+  return applyCustomerExtraction(snapshot, text, reply, context, signals, lastQuestion);
 }

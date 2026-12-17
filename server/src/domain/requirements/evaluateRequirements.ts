@@ -24,6 +24,9 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
 
   const move = lead.moveDetails;
   add('items', move.items.length > 0, 'מה צריך להעביר?');
+  // A possible item has no inventory index or price yet. The dialogue policy
+  // asks about one candidate at a time, after collecting the known items.
+  if (lead.conversation?.possibleItems.length) add('item.inclusion', false, null, { conditional: true });
 
   // Location groups come first so a known item and cities lead to address questions.
   for (const side of ['pickup', 'dropoff'] as const) {
@@ -39,7 +42,8 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
   move.items.forEach((item, itemIndex) => {
     const profile = getItemRequirementProfile(item.type);
     const hints = context.items?.[itemIndex] ?? {};
-    const label = `${profile?.label ?? 'הפריט'}${move.items.length > 1 ? ` (פריט ${itemIndex + 1})` : ''}`;
+    const repeated = move.items.filter(other => other.type === item.type).length > 1;
+    const label = `${profile?.label ?? 'הפריט'}${repeated ? ` (פריט ${itemIndex + 1})` : ''}`;
     const options = { itemIndex, conditional: true };
     const typed = hasText(item.type);
     add('item.type', typed, `מה סוג ${label}?`, { itemIndex });
@@ -57,7 +61,10 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
     // a new pricing policy. Availability alone never satisfies a measurement.
     const dimensionsOffered = item.dimensionsAvailable !== null
       || (item.photoStatus === 'NOT_AVAILABLE' && partialDimensions && item.dimensionsAvailable !== false);
-    add('item.size', sizeKnown, dimensionsNeeded ? null : `מה הגודל או סוג הדגם של ${label}?`,
+    const sizeQuestion = item.type === 'refrigerator' && !repeated && (item.quantity ?? 1) === 1
+      ? 'איזה מקרר יש לך, קטן, רגיל, גדול או ארבע דלתות?'
+      : `מה הגודל או סוג הדגם של ${label}?`;
+    add('item.size', sizeKnown, dimensionsNeeded ? null : sizeQuestion,
       { ...dimensionOptions, applicable: profile?.sizeRelevant === true });
     for (const [axis, title] of [['width', 'הרוחב'], ['height', 'הגובה'], ['depth', 'העומק']] as const) {
       add(`item.${axis}`, positive(item.dimensions[axis]), `מה ${title} של ${label} בסנטימטרים?`,
@@ -68,7 +75,7 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
     add('item.assembly', item.requiresAssembly !== null, `האם נדרשת הרכבה של ${label} ביעד?`,
       { ...options, applicable: hints.assemblyRelevant ?? profile?.serviceQuestionsRelevant ?? false });
     // Unavailable photos still need human review, but must not be requested again automatically.
-    add('item.photo', item.photoStatus === 'RECEIVED', item.photoStatus === 'NOT_AVAILABLE' ? null : `אפשר לצרף תמונה של ${label} לבדיקה?`,
+    add('item.photo', item.photoStatus === 'RECEIVED', item.photoStatus === 'NOT_AVAILABLE' ? null : `יש לך תמונה של ${label} לבדיקה? אם אין, אפשר גם למסור מידות.`,
       { ...options, stage: 'REVIEW', applicable: item.photoStatus !== 'NOT_APPLICABLE' });
   });
   add('specialAccessNotes', hasText(move.specialAccessNotes), 'מה חשוב לדעת על קשיי הגישה במקום?',

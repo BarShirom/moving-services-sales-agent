@@ -2,6 +2,8 @@ import { acknowledgeEvent, type ConversationEvent } from './conversationEvents.j
 import type { Lead } from '../lead.js';
 import type { RequirementEvaluation } from '../requirements/types.js';
 
+export const handoffText = 'האוטומציה בהדגמה נעצרה. המשך הטיפול נעשה ידנית מחוץ להדגמה. פרטים והודעות נוספות נשמרים רק בשיחת ההדגמה הזמנית, ואינם נשלחים לנציג.';
+
 export interface ConversationResponse {
   acknowledgement?: string;
   responseText: string;
@@ -56,12 +58,12 @@ export function buildConversationResponse(
     acknowledgements.add('מעולה, קיבלתי.');
   }
   acknowledgement = [...acknowledgements].join(' ') || undefined;
-  let continuation = events.some(event => event.type === 'DATE_CLARIFICATION_REQUIRED')
-    ? 'לא הצלחתי לזהות תאריך הובלה ברור. אפשר לשלוח תאריך מלא בפורמט יום/חודש/שנה?'
-    : requirements.nextQuestion?.text;
+  let continuation = requirements.nextQuestion?.text;
   if (!continuation && !waitingForCustomer) {
     if (!['COLLECTING_INFORMATION', 'READY_FOR_PRICING'].includes(lead.status)) {
       continuation = 'העדכון נשמר בשיחת ההדגמה הזמנית בלבד. המשך טיפול או תיאום נעשים ידנית מחוץ להדגמה.';
+    } else if (lead.conversation?.deferred.length || lead.conversation?.possibleItems.length) {
+      continuation = acknowledgement ? undefined : 'נשארו פרטים פתוחים. אפשר להשלים אותם כאן או לבקש בדיקה של בעל העסק.';
     } else if (requirements.readyForPricing) {
       // Describe the next step; no external handoff or quote approval has actually happened.
       continuation = 'יש לי את הפרטים הדרושים. השלב הבא הוא בדיקה ותמחור על ידי הצוות.';

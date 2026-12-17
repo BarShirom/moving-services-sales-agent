@@ -70,6 +70,9 @@ function reasonLabel(reason: ReviewReason, owner: OwnerSnapshot): string {
 }
 export function reviewNotes(owner: OwnerSnapshot) {
   const notes = new Map<string, { label: string; confidenceDeduction: number }>();
+  if (owner.customer.lead.conversation?.removalAsked) {
+    notes.set('removal', { label: 'פינוי פריט ישן דורש תשובה נפרדת ואינו כלול בהצעה.', confidenceDeduction: 0 });
+  }
   for (const reason of owner.pricingEvaluation?.reviewReasons ?? []) {
     const label = reasonLabel(reason, owner);
     // Merge identical business wording, retaining separate items/endpoints and all score deductions.

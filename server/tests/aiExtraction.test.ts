@@ -140,10 +140,13 @@ for (const scenario of [
       assert.equal(request.model, DEFAULT_OPENAI_MODEL);
       return { status: 'completed', output: [], output_parsed: scenario.output() };
     } });
+    // Test the adapter itself even when the orchestrator resolves this locally.
+    const extraction = await extractor({ lead, text: scenario.text, lastQuestion: scenario.question });
+    assert.deepEqual(extraction, { moveDetails: scenario.expected });
     const result = await processCustomerMessageWithExtractor(lead, scenario.text, {
-      extractor, lastQuestion: scenario.question,
+      extractor: () => assert.fail('A single focused answer should be local'), lastQuestion: scenario.question,
     });
-    assert.deepEqual(result.extraction, { moveDetails: scenario.expected });
+    assert.deepEqual(result.extraction, extraction);
     assert.equal(result.lead.moveDetails.items.length, 1);
     assert.equal(result.lead.messages.length, 1);
     assert.equal(result.lead.messages[0].text, scenario.text);

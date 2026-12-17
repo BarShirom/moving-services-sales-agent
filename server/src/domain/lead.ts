@@ -1,3 +1,5 @@
+import type { ConversationState } from './conversation/turnPolicy.js';
+
 export type LeadStatus =
   | 'COLLECTING_INFORMATION'
   | 'READY_FOR_PRICING'
@@ -60,6 +62,8 @@ export interface Message {
 
 export interface Lead {
   id: string;
+  // Collection context only. Never a pricing input or a quote authorization.
+  conversation?: ConversationState;
   status: LeadStatus;
   moveDetails: MoveDetails;
   messages: Message[];

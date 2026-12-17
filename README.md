@@ -26,6 +26,8 @@ npm run demo:quote --workspace server
 
 Open **http://127.0.0.1:3101**. The fixture supports the [documented synthetic messages](docs/ENGINEERING_GUIDE.md#offline-demo-walkthrough), with no API key or provider requests. Internal prepared-lead fixtures support automated verification; the public interface starts with a conversation.
 
+To try the [Hebrew conversation walkthrough](docs/ENGINEERING_GUIDE.md#conversation-walkthrough), run `npm run demo:conversation --workspace server` after building. Open **http://localhost:3102** and use the sample turns printed in the terminal. This separate offline server uses injected facts for compound messages and the real conversation and quote workflow.
+
 For development, run `npm run dev:server` and `npm run dev:client` in separate terminals. Local defaults leave the AI gate closed. A provider key alone does not enable extraction; see [configuration and admission controls](docs/ENGINEERING_GUIDE.md#running-and-configuration).
 
 ## Boundaries
