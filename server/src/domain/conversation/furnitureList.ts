@@ -2,11 +2,11 @@ import { itemColorSchema, type ItemCharacteristics } from '../furnitureTypes.js'
 import { feminine, plural as plurals } from '../itemDisplay.js';
 import type { Lead } from '../lead.js';
 import type { NextQuestion } from '../requirements/types.js';
-import { clausesOf, mentions } from './intentEvidence.js';
+import { clausesOf, itemSpans } from './intentEvidence.js';
 import type { PossibleItem } from './targetedReply.js';
 
 export type Mention = { before: string; noun: string; after: string };
-export const furniture = ['bed', 'wardrobe', 'dresser', 'refrigerator', 'sofa', 'chair'] as const;
+export const furniture = ['bed', 'wardrobe', 'dresser', 'refrigerator', 'sofa', 'chair', 'table'] as const;
 
 const counts = new Map<string, number>([
   ['אחד', 1], ['אחת', 1], ['שני', 2], ['שתי', 2], ['שניים', 2], ['שתיים', 2],
@@ -63,10 +63,10 @@ export function byItem(text: string, lastQuestion?: NextQuestion, previous?: Lea
   const clauses = clausesOf(text).map(s => s.replace(/\s+/gu, ' '));
   let last: Mention | undefined;
   for (const clause of clauses) {
-    const found = mentions(clause);
+    const found = itemSpans(clause);
     // Lists can be split by commas or a colon. Only continue a plural heading
     // when the next fragment starts with a unit or a distinguishing attribute.
-    const prefix = clause.slice(0, found[0]?.start).trim();
+    const prefix = found[0]?.before ?? clause;
     if (last && ((plural.test(last.noun) && variantStart(prefix)) || marker.test(prefix.replace(/^ו/u, '')))) {
       last.after = last.after ? last.after + ', ' + prefix : prefix;
       if (!found.length) continue;
@@ -76,11 +76,8 @@ export function byItem(text: string, lastQuestion?: NextQuestion, previous?: Lea
       last.after = (last.after + ' ' + clause).trim();
     }
     last = undefined;
-    found.forEach(({ type, start, end }, i) => {
-      const before = clause.slice(found[i - 1]?.end ?? 0, start).trim();
-      const after = clause.slice(end, found[i + 1]?.start).trim();
+    found.forEach(({ type, ...span }, i) => {
       const spans = groups.get(type) ?? [];
-      const span = { before, noun: clause.slice(start, end), after };
       if (i === found.length - 1) last = span;
       spans.push(span);
       groups.set(type, spans);

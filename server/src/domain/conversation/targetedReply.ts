@@ -9,7 +9,7 @@ import { namedTarget } from './intents.js';
 import type { ItemType } from '../itemTypes.js';
 
 type Ref = NextQuestion['requirements'][number];
-export type PossibleItem = ItemType | 'television' | 'sofa' | 'chair';
+export type PossibleItem = ItemType | 'television' | 'sofa' | 'chair' | 'table';
 export type Reply = {
   extraction: ExtractionResult;
   declinedCategory?: boolean;

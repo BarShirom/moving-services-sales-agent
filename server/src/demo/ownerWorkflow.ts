@@ -75,7 +75,7 @@ function isStale(state: OwnerDemoState): boolean {
 }
 function hasPendingScope(state: OwnerDemoState): boolean {
   const conversation = state.customer.lead.conversation;
-  return !!(conversation?.possibleItems.length || conversation?.pendingChange);
+  return !!(conversation?.possibleItems.length || conversation?.pendingHouseNumbers?.length || conversation?.pendingChange);
 }
 export function ownerSnapshot(state: OwnerDemoState): OwnerSnapshot {
   const status = state.customer.lead.status;
@@ -299,7 +299,7 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
   const prior = state.customer.lead.conversation;
   const changedFacts = quote !== null && quote.scopeFingerprint !== quoteScopeFingerprint(result.lead.moveDetails);
   const changedScope = quote !== null && (changedFacts
-    || !!conversation?.possibleItems.length || (!!prior?.pendingChange && isStale(next)));
+    || !!conversation?.possibleItems.length || !!conversation?.pendingHouseNumbers?.length || (!!prior?.pendingChange && isStale(next)));
   if (result.lead.status === 'HUMAN_HANDOFF') {
     invalidateSentQuote(next);
     next.pricingStale = isStale(next) || (!!next.pricingEvaluation && (changedScope || !!conversation?.cancellationRequested));

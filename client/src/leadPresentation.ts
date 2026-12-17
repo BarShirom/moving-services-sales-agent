@@ -47,6 +47,7 @@ function knownType(type: string | null): type is keyof typeof singular {
 export const requirementLabels: Record<string, string> = {
   items: 'פריטים להובלה', 'pickup.city': 'עיר האיסוף', 'pickup.address': 'כתובת האיסוף',
   'item.inclusion': 'אישור רשימת הפריטים',
+  'pickup.houseNumber': 'מספר הבית באיסוף', 'dropoff.houseNumber': 'מספר הבית בפריקה',
   'pickup.floor': 'קומת האיסוף', 'pickup.elevator': 'מעלית באיסוף',
   'dropoff.city': 'עיר הפריקה', 'dropoff.address': 'כתובת הפריקה',
   'dropoff.floor': 'קומת הפריקה', 'dropoff.elevator': 'מעלית בפריקה',

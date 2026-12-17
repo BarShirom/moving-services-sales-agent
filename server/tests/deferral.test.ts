@@ -164,3 +164,146 @@ test('when deferring a photo for one fridge another fridge can still be reviewed
   assert.deepEqual(result.nextQuestion?.requirements, [{ id: 'item.photo', itemIndex: 1 }]);
   assert.equal(result.requirements.pendingReview.length, 2);
 });
+
+function partialRoute() {
+  const lead = setup();
+  Object.assign(lead.moveDetails.pickup, { address: 'הגפן', floor: 2, elevator: true });
+  Object.assign(lead.moveDetails.dropoff, { address: 'הברוש', floor: 4, elevator: false });
+  lead.moveDetails.requestedDate = '2027-02-19';
+  return lead;
+}
+
+for (const text of [
+  'את מספר הבית באיסוף אשלים בהמשך, בפריקה זה 14',
+  'את מספר הבית באיסוף אשלים בהמשך ובפריקה זה 14',
+  'את מספר הבית באיסוף אבדוק מאוחר יותר אבל בפריקה זה 14',
+  'בפריקה זה 14. את המספר בית באיסוף אברר מחר',
+]) {
+  test('one house number remains deferred while the other is supplied • ' + text, async () => {
+    const send = chat(partialRoute());
+    const waiting = await send(text, { moveDetails: { pickup: { address: '14' }, dropoff: { address: '14' } } });
+    assert.equal(waiting.lead.moveDetails.pickup.address, 'הגפן');
+    assert.equal(waiting.lead.moveDetails.dropoff.address, 'הברוש 14');
+    assert.deepEqual(waiting.lead.conversation?.deferred, [{ id: 'pickup.houseNumber' }]);
+    assert.deepEqual(waiting.requirements.missingRequired.map(r => r.id), ['pickup.houseNumber']);
+    assert.equal(waiting.requirements.readyForPricing, false);
+    assert.equal(waiting.nextQuestion, null);
+    assert.match(waiting.responseText, /מספר הבית באיסוף.*בהמשך/u);
+    const separate = await send('בפריקה המספר הוא 18', {
+      moveDetails: { pickup: { address: 'הגפן 18' }, dropoff: { address: 'הברוש 18' } },
+    });
+    assert.equal(separate.lead.moveDetails.pickup.address, 'הגפן');
+    assert.deepEqual(separate.lead.conversation?.deferred, [{ id: 'pickup.houseNumber' }]);
+    const later = await send('ביררתי, זה הגפן 9', { moveDetails: { pickup: { address: 'הגפן 9' } } });
+    assert.equal(later.lead.moveDetails.pickup.address, 'הגפן 9');
+    assert.equal(later.lead.moveDetails.dropoff.address, 'הברוש 18');
+    assert.ok(!later.lead.conversation?.deferred.length);
+    assert.equal(later.requirements.readyForPricing, true);
+  });
+}
+
+test('a pending dropoff number cannot come from the pickup street, another floor or an unsupported patch', async () => {
+  const lead = partialRoute();
+  lead.moveDetails.dropoff.address = null;
+  const send = chat(lead);
+  const first = await send('את מספר הבית בפריקה אשלח יותר מאוחר, הרחוב הוא הברוש. האיסוף בהגפן 5', {
+    moveDetails: { pickup: { address: 'הגפן 5' }, dropoff: { address: 'הברוש' } },
+  });
+  assert.equal(first.lead.moveDetails.dropoff.address, 'הברוש');
+  assert.deepEqual(first.lead.conversation?.deferred, [{ id: 'dropoff.houseNumber' }]);
+  assert.match(first.responseText, /מספר הבית בפריקה/u);
+  for (const input of ['באיסוף זה הברוש 8', 'בפריקה קומה 8', 'אולי זה הברוש 8', 'זה הברוש 80', 'עדיין לא יודע']) {
+    const turn = await send(input, { moveDetails: { dropoff: { address: 'הברוש 8' } } });
+    assert.equal(turn.lead.moveDetails.dropoff.address, 'הברוש', input);
+    assert.equal(turn.requirements.readyForPricing, false);
+  }
+  const resumed = await send('מה עוד חסר?');
+  assert.deepEqual(resumed.nextQuestion?.requirements, [{ id: 'dropoff.houseNumber' }]);
+  assert.equal(resumed.requirements.readyForPricing, false);
+  const completed = await send('8', { moveDetails: { dropoff: { address: '8' } } });
+  assert.equal(completed.lead.moveDetails.dropoff.address, 'הברוש 8');
+  assert.equal(completed.requirements.readyForPricing, true);
+});
+
+test('deferring the number leaves the street, access and unrelated questions independently collectable', async () => {
+  const send = chat();
+  const turn = await send('מספר הבית באיסוף אבדוק בהמשך, בפריקה זה 14', {
+    moveDetails: { pickup: { address: '14' }, dropoff: { address: '14' } },
+  });
+  assert.equal(turn.lead.moveDetails.pickup.address, null);
+  assert.deepEqual(turn.lead.conversation?.deferred, [{ id: 'pickup.houseNumber' }]);
+  assert.deepEqual(turn.nextQuestion?.requirements, [{ id: 'pickup.address' }, { id: 'pickup.floor' }]);
+  assert.match(turn.nextQuestion!.text, /רחוב/u);
+  assert.doesNotMatch(turn.nextQuestion!.text, /מספר|כתובת מדויקת/u);
+  const full = await send('ביררתי, זה הדקל 14', { moveDetails: { pickup: { address: 'הדקל 14' } } });
+  assert.equal(full.lead.moveDetails.pickup.address, 'הדקל 14');
+  assert.ok(!full.lead.conversation?.pendingHouseNumbers?.length);
+  assert.deepEqual(full.nextQuestion?.requirements, [{ id: 'pickup.floor' }, { id: 'pickup.elevator' }]);
+});
+
+test('a named number delay does not defer an unrelated pending item confirmation', async () => {
+  const lead = partialRoute();
+  const text = 'להעביר גם את המיטה?';
+  lead.conversation = { deferred: [], possibleItems: ['bed'], deferredItems: [],
+    followUp: { kind: 'inclusion', type: 'bed', text, retried: false } };
+  const turn = await processTurn(lead, 'את מספר הבית באיסוף אשלים אחר כך', {
+    lastQuestion: { text, requirements: [{ id: 'item.inclusion' }] }, extractor: () => ({}),
+  });
+  assert.deepEqual(turn.lead.conversation?.deferred, [{ id: 'pickup.houseNumber' }]);
+  assert.deepEqual(turn.lead.conversation?.deferredItems, []);
+  assert.deepEqual(turn.nextQuestion?.requirements, [{ id: 'item.inclusion' }]);
+  const unrelated = await processTurn(turn.lead, 'את התאריך אשלח מחר', {
+    lastQuestion: turn.nextQuestion!, extractor: () => ({}),
+  });
+  assert.deepEqual(unrelated.lead.conversation?.deferredItems, []);
+  assert.deepEqual(unrelated.nextQuestion?.requirements, [{ id: 'item.inclusion' }]);
+});
+
+for (const input of ['בפריקה, 14', 'הקומה באיסוף 14']) {
+  test('even a sole pending pickup number does not license a different number • ' + input, async () => {
+    const send = chat(partialRoute());
+    await send('את מספר הבית באיסוף אשלח מאוחר יותר');
+    const resumed = await send('מה עוד חסר?');
+    assert.deepEqual(resumed.nextQuestion?.requirements, [{ id: 'pickup.houseNumber' }]);
+    const turn = await send(input, { moveDetails: { pickup: { address: '14' } } });
+    assert.equal(turn.lead.moveDetails.pickup.address, 'הגפן');
+    assert.equal(turn.requirements.readyForPricing, false);
+    assert.deepEqual(turn.nextQuestion?.requirements, [{ id: 'pickup.houseNumber' }]);
+    const complete = await send('מספר הבית באיסוף הוא 17', { moveDetails: { pickup: { address: '17' } } });
+    assert.equal(complete.lead.moveDetails.pickup.address, 'הגפן 17');
+    assert.equal(complete.requirements.readyForPricing, true);
+  });
+}
+
+test('a known dropoff number alone cannot satisfy the street, and a later street completes that address', async () => {
+  const lead = partialRoute();
+  lead.moveDetails.dropoff.address = null;
+  const send = chat(lead);
+  const waiting = await send('מספר הבית באיסוף אבדוק בהמשך, בפריקה זה 14', {
+    moveDetails: { pickup: { address: '14' }, dropoff: { address: '14' } },
+  });
+  assert.equal(waiting.lead.moveDetails.dropoff.address, '14');
+  assert.deepEqual(waiting.requirements.missingRequired.map(r => r.id), ['pickup.houseNumber', 'dropoff.address']);
+  assert.deepEqual(waiting.nextQuestion?.requirements, [{ id: 'dropoff.address' }]);
+  assert.match(waiting.nextQuestion!.text, /רחוב/u);
+  assert.doesNotMatch(waiting.nextQuestion!.text, /מספר/u);
+  const pickup = await send('ביררתי זה הגפן 11', {
+    moveDetails: { pickup: { address: 'הגפן 11' }, dropoff: { address: 'הגפן 11' } },
+  });
+  assert.equal(pickup.lead.moveDetails.dropoff.address, '14');
+  assert.equal(pickup.requirements.readyForPricing, false);
+  assert.deepEqual(pickup.requirements.missingRequired.map(r => r.id), ['dropoff.address']);
+  assert.doesNotMatch(pickup.nextQuestion!.text, /מספר/u);
+  const street = await send('הרחוב הוא הברוש', { moveDetails: { dropoff: { address: 'הברוש' } } });
+  assert.equal(street.lead.moveDetails.dropoff.address, 'הברוש 14');
+  assert.equal(street.requirements.readyForPricing, true);
+});
+
+test('a coordinated delay postpones both the number and the floor while access stays open', async () => {
+  const lead = partialRoute();
+  lead.moveDetails.pickup.floor = null;
+  lead.moveDetails.pickup.elevator = null;
+  const turn = await chat(lead)('את מספר הבית ואת הקומה באיסוף אבדוק בערב');
+  assert.deepEqual(turn.lead.conversation?.deferred, [{ id: 'pickup.houseNumber' }, { id: 'pickup.floor' }]);
+  assert.deepEqual(turn.nextQuestion?.requirements, [{ id: 'pickup.elevator' }]);
+});

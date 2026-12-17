@@ -3,7 +3,7 @@ import { targetedReply, type Reply } from './targetedReply.js';
 import { answerQuestion, observeTurn, protectUncertainty, type TurnSignals } from './turnSignals.js';
 import { updateInventory } from './inventory.js';
 import { planTurn } from './turnPolicy.js';
-import { isStandaloneDeferral, protectDeferrals } from './deferral.js';
+import { isStandaloneDeferral, protectDeferrals, trackHouseNumbers } from './deferral.js';
 import { enrichFurniture } from './furniture.js';
 import { appliedChanges, buildConversationResponse, handoffText, type ConversationResponse } from './buildConversationResponse.js';
 import { randomUUID } from 'node:crypto';
@@ -43,6 +43,7 @@ function applyCustomerExtraction(
   if (lead.conversation) merged.lead.conversation = structuredClone(lead.conversation);
   if (reply.unavailablePhoto !== undefined) merged.lead.moveDetails.items[reply.unavailablePhoto].photoStatus = 'NOT_AVAILABLE';
   const inventory = updateInventory(lead, merged.lead, signals, reply, text);
+  trackHouseNumbers(merged.lead, text, lastQuestion, extraction.intents);
   if (!reply.removalSelection && reply.changeAnswer === undefined) enrichFurniture(lead, merged.lead, text, signals, lastQuestion);
   const timestamp = new Date().toISOString();
   const withMessage: Lead = {

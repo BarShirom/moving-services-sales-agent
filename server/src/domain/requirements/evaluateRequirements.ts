@@ -7,6 +7,12 @@ import { getItemRequirementProfile } from './itemRequirementProfiles.js';
 const hasText = (value: string | null): boolean => value !== null && value.trim().length > 0;
 const positive = (value: number | null): boolean => value !== null && Number.isFinite(value) && value > 0;
 
+// A numeric-only address can preserve the customer's house number, but never
+// closes the street requirement on its own.
+export function numberWithoutStreet(address: string | null): boolean {
+  return /^[1-9]\d{0,4}[א-ת]?$/u.test(address?.trim() ?? '');
+}
+
 export function evaluateRequirements(lead: Lead, context: RequirementContext = {}): RequirementEvaluation {
   const requirements: RequirementResult[] = [];
   function add(
@@ -34,7 +40,11 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
     const location = move[side];
     const label = side === 'pickup' ? 'האיסוף' : 'הפריקה';
     add(`${side}.city`, hasText(location.city), `באיזו עיר ${label}?`);
-    add(`${side}.address`, hasText(location.address), `מה הכתובת המדויקת של ${label}${hasText(location.city) ? ` בעיר ${location.city}` : ''}?`);
+    const partial = lead.conversation?.pendingHouseNumbers?.includes(side);
+    const needsStreet = numberWithoutStreet(location.address);
+    add(`${side}.address`, hasText(location.address) && !needsStreet, partial || needsStreet ? `באיזה רחוב ${label}?`
+      : `מה הכתובת המדויקת של ${label}${hasText(location.city) ? ` בעיר ${location.city}` : ''}?`);
+    if (partial) add(`${side}.houseNumber`, false, `מה מספר הבית ב${label.slice(1)}?`, { conditional: true });
     add(`${side}.floor`, location.floor !== null && Number.isInteger(location.floor), `באיזו קומה ${label}?`);
     add(`${side}.elevator`, location.elevator !== null, `האם יש מעלית בכתובת ${label}?`);
   }

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isItemType } from '../itemTypes.js';
 import { createMoveItem } from '../createMoveItem.js';
 import { formatCharacteristics } from '../formatCharacteristics.js';
 import { itemCharacteristicsSchema, type ItemCharacteristics } from '../furnitureTypes.js';
@@ -57,7 +58,8 @@ function characteristics(type: PossibleItem, after: string): ItemCharacteristics
     else if (/(?:^| )מורכב(?:ת|ות|ים)?(?: |$)/u.test(after)) result.assemblyState = 'ASSEMBLED';
   }
   const notes = after.match(/(?<![\p{L}\d.])(?:קומתיים|תינוק|נוער|אחת וחצי|עם ארגז מצעים|הזזה|זכוכית|עץ מלא|מתכת|שזלונג|נפתחת|עם מזרן|מגירות|\d{2,3}\s?[×xX*]\s?\d{2,3}(?:\s?[×xX*]\s?\d{2,3})?)(?![\p{L}\d.])/gu);
-  if (notes) result.notes = [...new Set(notes)].slice(0, 4);
+  if (type === 'table' && /^ה?אוכל(?: |$)/u.test(after)) result.notes = ['אוכל'];
+  if (notes) result.notes = [...new Set([...(result.notes ?? []), ...notes])].slice(0, 4);
   return result;
 }
 
@@ -247,7 +249,10 @@ export function enrichFurniture(previous: Lead, current: Lead, text: string, sig
       }
     }
     const part = parts[0];
-    if (!rows.length && !tentative && (type === 'sofa' || type === 'chair') && !old && parts.length === 1 && action !== 'possible'
+    // Schema-backed types normally require an extracted row. A direct
+    // affirmative predicate about this subject is independent evidence.
+    const localItem = !isItemType(type) || signals.affirmed.has(type);
+    if (localItem && !rows.length && !tentative && !old && parts.length === 1 && action !== 'possible'
       && affirmativeManual(part, action === 'include') && !previous.conversation?.possibleItems.includes(type)) {
       const manual = createMoveItem(type);
       current.moveDetails.items.push(manual);
@@ -256,7 +261,9 @@ export function enrichFurniture(previous: Lead, current: Lead, text: string, sig
     const item = rows[0];
     if (saved && item && !old) describe(item, saved);
     if (!part || (!item && !tentative)) continue;
-    const readable = parts.filter(p => !unsafe.test(p.before + ' ' + p.after) &&
+    // Descriptors before a condition still describe a tentative item.
+    const local = tentative ? parts.map(p => ({ ...p, after: p.after.split(/ (?:תלוי אם|אם|בתנאי|אולי) /u)[0] })) : parts;
+    const readable = local.filter(p => !unsafe.test(p.before + ' ' + p.after) &&
       !/(?:אולי|יתכן|בספק|כנראה)/u.test(p.after));
     if (!readable.length) continue;
     const details = readable.map(p => characteristics(type, p.after));

@@ -9,6 +9,7 @@ const nouns: Record<PossibleItem, RegExp> = {
   wardrobe: /ארו(?:ן|נות)/u,
   bed: /מיט(?:ה|ת|ות)/u,
   dresser: /שיד(?:ה|ת|ות)/u,
+  table: /שולח(?:ן|נות)/u,
   sofa: /ספ(?:ה|ת|ות)/u,
   chair: /כיסא(?:ות)?|כסא(?:ות)?/u,
   washing_machine: /מכונ(?:ת|ות)\s+ה?כביסה|מכונה/u,
@@ -21,6 +22,28 @@ export function mentions(clause: string) {
   return patterns.flatMap(([type, re]) => Array.from(clause.matchAll(re), match =>
     ({ type, start: match.index, end: match.index + match[0].length })))
     .sort((a, b) => a.start - b.start);
+}
+
+// Give each qualifier one home. A conjunction attached to a noun starts
+// that subject, while a new instruction or preposed qualifier starts earlier.
+// Keep the original mention offsets for matching literal proposal evidence.
+export function itemSpans(clause: string) {
+  const found = mentions(clause);
+  const cuts = found.map(({ start }, i) => {
+    if (!i) return 0;
+    const end = found[i - 1].end;
+    const gap = clause.slice(end, start);
+    const connector = /\s(?:ו(?:את|גם|אולי|כנראה|יתכן|ייתכן)|ו?בלי|ו?ללא|לגבי|אל|לא להעביר|תוסיפו|תוציאו|להוסיף|להעביר|להסיר|תסירו|תעבירו|או)(?=\s)/u.exec(gap);
+    if (connector) return end + connector.index;
+    if (clause[start] === 'ו') return start;
+    const prefix = /\s(?:(?:אולי|כנראה|ייתכן|יתכן) (?:גם |את )|גם |את |ו\S+ |ו?\d+ )/u.exec(gap);
+    return prefix ? end + prefix.index : start;
+  });
+  return found.map(({ start, end, type }, i) => ({
+    type, noun: clause.slice(start, end),
+    before: clause.slice(cuts[i], start).trim(),
+    after: clause.slice(end, cuts[i + 1]).trim(),
+  }));
 }
 
 // Retain question marks and decimal separators. Splitting before an independent

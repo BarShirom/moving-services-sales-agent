@@ -2,13 +2,14 @@ import { currentScope, removalScope, type RemovalScope } from './removal.js';
 import { changeQuestion, names, type PendingChange } from './inventory.js';
 import type { Lead } from '../lead.js';
 import { selectNextQuestion } from '../requirements/nextQuestion.js';
+import { numberWithoutStreet } from '../requirements/evaluateRequirements.js';
 import type { NextQuestion, RequirementEvaluation } from '../requirements/types.js';
 import { sameRequirement, type ConversationEvent } from './conversationEvents.js';
 import { oneFridge, type PossibleItem, type Reply } from './targetedReply.js';
 import { answerQuestion, type TurnSignals } from './turnSignals.js';
 import type { ServiceTopic } from './services.js';
 import type { ItemCharacteristics } from '../furnitureTypes.js';
-import { outstandingLabel } from './deferral.js';
+import { hasNamedDeferral, outstandingLabel } from './deferral.js';
 
 type Ref = NextQuestion['requirements'][number];
 type FollowUp =
@@ -20,6 +21,8 @@ type FollowUp =
 export interface ConversationState {
   followUp?: FollowUp;
   deferred: Ref[];
+  // A known street stays visible. Resuming a postponed question cannot satisfy it.
+  pendingHouseNumbers?: ('pickup' | 'dropoff')[];
   possibleItems: PossibleItem[];
   possibleCharacteristics?: Partial<Record<PossibleItem, ItemCharacteristics>>;
   deferredItems: PossibleItem[];
@@ -37,7 +40,12 @@ function retryQuestion(lead: Lead, first: Ref, original: string): string {
   const side = first.id.startsWith('pickup.') ? 'האיסוף' : 'הפריקה';
   const label = first.id.split('.')[1];
   if (label === 'city') return 'נתחיל בשם העיר. באיזו עיר נקודת ' + side + '?';
-  if (label === 'address') return 'אפשר לכתוב רק רחוב ומספר בית לכתובת ' + side + '?';
+  if (label === 'address') {
+    const stop = first.id.startsWith('pickup.') ? 'pickup' : 'dropoff';
+    return lead.conversation?.pendingHouseNumbers?.includes(stop) || numberWithoutStreet(lead.moveDetails[stop].address)
+      ? 'אפשר לכתוב רק את שם הרחוב של ' + side + '?' : 'אפשר לכתוב רק רחוב ומספר בית לכתובת ' + side + '?';
+  }
+  if (label === 'houseNumber') return 'אפשר לציין את מספר הבית ב' + side.slice(1) + '?';
   if (label === 'floor') return 'אפשר לציין את קומת ' + side + ' במספר, למשל 0 לקומת קרקע?';
   if (label === 'elevator') return 'יש מעלית בכתובת ' + side + '? אפשר לענות כן או לא.';
   switch (first.id) {
@@ -123,10 +131,13 @@ export function planTurn(
       memory.followUp = { kind: 'retry', targets: next.requirements, text: next.text };
     }
   }
-  // After answering a side request, resume with just one remaining location fact.
-  if (next && answer && unchanged && next.requirements.length > 1 &&
-    (signals.requests.has('callback') || signals.requests.has('service'))) {
-    const first = next.requirements[0];
+  // After answering a side request or excluding an item, resume with one
+  // missing fact instead of repeating the same pair of location questions.
+  const excluded = signals.inventory.some(item => item.action === 'exclude');
+  const sideRequest = answer && (signals.requests.has('callback') || signals.requests.has('service'));
+  if (next && unchanged && next.requirements.length > 1 && (excluded || sideRequest)) {
+    const floor = excluded && next.requirements.find(ref => ref.id.endsWith('.floor'));
+    const first = floor || next.requirements[0];
     if (first.id.startsWith('pickup.') || first.id.startsWith('dropoff.')) {
       next = { text: retryQuestion(lead, first, next.text), requirements: [first] };
     }
@@ -150,14 +161,15 @@ export function planTurn(
     memory.followUp = { kind: 'change', text: question };
   } else if (memory.possibleItems.length && (!next || next.requirements[0]?.id === 'items')) {
     next = null;
-    if (prior?.kind === 'inclusion' && prior.type === candidates[0] && (prior.retried || signals.defer)) {
+    const otherTopic = deferred.length > 0 || (signals.defer && hasNamedDeferral(lead, text, previous, reply.extraction.intents));
+    if (prior?.kind === 'inclusion' && prior.type === candidates[0] && !otherTopic && (prior.retried || signals.defer)) {
       memory.deferredItems.push(prior.type);
       candidates.shift();
       message = [message, 'נשאר לברר עם בעל העסק אם לכלול את ' + names[prior.type] + ' לפני הצעת מחיר.'].filter(Boolean).join(' ');
     }
     const candidate = candidates[0];
     if (candidate) {
-      const retry = prior?.kind === 'inclusion' && prior.type === candidate;
+      const retry = prior?.kind === 'inclusion' && prior.type === candidate && !otherTopic;
       const question = retry
         ? 'לכלול את ' + names[candidate] + ' בהובלה? אפשר לענות כן או לא.'
         : 'להעביר גם את ' + names[candidate] + '?';
@@ -171,7 +183,7 @@ export function planTurn(
       message = [message, 'נשאר להשלים את ' + outstandingLabel(outstanding) + '. אפשר לעדכן כשיהיו פרטים.'].filter(Boolean).join(' ');
     }
   }
-  if (memory.followUp || memory.deferred.length || memory.possibleItems.length || memory.removalAsked
+  if (memory.followUp || memory.deferred.length || memory.pendingHouseNumbers?.length || memory.possibleItems.length || memory.removalAsked
     || memory.callbackRequested || memory.serviceAsked || memory.cancellationRequested) {
     lead.conversation = memory;
   } else delete lead.conversation;

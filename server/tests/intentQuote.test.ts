@@ -32,6 +32,22 @@ async function request(state: OwnerDemoState, text: string, facts: ExtractionRes
 const remove = 'לא צריך להעביר את המקרר';
 const cancel = 'אני רוצה לבטל את ההובלה';
 
+test('a tentative manual item blocks pricing and invalidates a sent quote even after exclusion', async () => {
+  const held = await request(sampleOwnerState(), 'אולי נוסיף שולחן אוכל');
+  assert.equal(ownerSnapshot(held).actions.approve, false);
+  assert.equal(ownerSnapshot(held).actions.adjust, false);
+  assert.throws(() => generatePricing(held));
+  const sent = offer();
+  const pending = await request(sent, 'אולי נוסיף שולחן אוכל');
+  assert.equal(pending.customer.quote?.status, 'INVALIDATED');
+  assert.equal(pending.pricingStale, true);
+  const excluded = await request(pending, 'השולחן נשאר בבית');
+  assert.deepEqual(excluded.customer.lead.moveDetails, sent.customer.lead.moveDetails);
+  assert.equal(excluded.activeQuoteQuestionId, null);
+  assert.equal(handleQuoteReply(excluded, 'כן'), null);
+  assert.equal(ownerSnapshot(excluded).actions.approve, false);
+});
+
 test('pending removal blocks owner approval, adjustment and recalculation before a quote', async () => {
   const state = sampleOwnerState();
   const held = await request(state, remove);

@@ -1,6 +1,7 @@
 import type { ConversationIntent } from '../extraction/types.js';
+import { colorOf } from './furnitureList.js';
 import { isDeferralClause } from './deferral.js';
-import { evidenceByClause, mentions } from './intentEvidence.js';
+import { evidenceByClause, itemSpans, mentions } from './intentEvidence.js';
 import { serviceTopicsIn, type ServiceTopic } from './services.js';
 import type { PossibleItem } from './targetedReply.js';
 
@@ -32,9 +33,14 @@ type Subject = { type: PossibleItem; action: Action };
 // Read instructions on either side of the noun. "Leave it on the list" and
 // "carry it down the stairs" are not removals. A reference to part of a group
 // must never resolve to an operation on the entire inventory row.
-function itemInstruction(before: string, noun: string, after: string) {
+function itemInstruction(type: PossibleItem, before: string, noun: string, after: string) {
+  // Skip a bounded identifying attribute only for reading the predicate.
+  // Removal still resolves the complete, unmodified reference against the rows.
+  if (type === 'table') after = after.replace(/^ה?אוכל /u, '');
+  if (colorOf(after.split(' ')[0], type)) after = after.replace(/^\S+ /u, '');
+  after = after.replace(/^(?:(?:בסוף|בסופו של דבר|בכל זאת|הפעם|עכשיו|כבר) )+/u, '');
   const affirmative = /^(?:כן|בטוח|בוודאות)$/u.test(after)
-    || (/^(?:כן |בוודאות |בטוח )?(?:עובר|תעבור|יעבור|נכנס להובלה|מגיע(?:ה|ים|ות)? איתנו|לקחת|תיקחו|תכללו|תוסיפו)/u.test(after)
+    || (/^(?:כן |בוודאות |בטוח )?(?:עובר|תעבור|יעבור|נכנס להובלה|מגיע(?:ה|ים|ות)? איתנו|לקחת|לוקחים|תיקחו|תכללו|תוסיפו)/u.test(after)
       && !/(?:דרך|בדלת|במעלית|במדרגות)/u.test(after));
   const explicit = include.test(before) || affirmative;
   const carry = /(?:להוריד|תורידו|להוציא|תוציאו)/u.test(before)
@@ -43,7 +49,7 @@ function itemInstruction(before: string, noun: string, after: string) {
   const retaining = (stay.test(before) || stay.test(after)) && /(?:^| )(?:ב(?:הובלה|רשימה|הצעה)|על המשאית|איתנו)(?: |$)/u.test(before + ' ' + after);
   const withdrawal = !carry && !retaining && (remove.test(before) || /(?:^| )נשאיר(?: |$)/u.test(before)
     || /(?:^| )אין(?: לי| לנו)?$/u.test(before)
-    || /^(?:נשאר|נשאיר|[ית]י?שאר|לא$|לא (?:עובר|תעבור|יעבור|לקחת|להעביר|נכלל|צריך)|תורידו|תוציאו|תסירו|תשאירו|אל ת(?:עבירו|יקחו|קחו))/u.test(after));
+    || /^(?:נשאר|נשאיר|[ית]י?שאר|לא$|לא (?:עובר|תעבור|יעבור|לוקחים|לקחת|להעביר|נכלל|צריך)|תורידו|תוציאו|תסירו|תשאירו|אל ת(?:עבירו|יקחו|קחו))/u.test(after));
   const partial = /(?:אחד|אחת|חלק|[0-9]+) מ(?:תוך|ה|ש|בין)/u.test(before + ' ' + noun + ' ' + after)
     || (/(?:אחד|אחת)$/u.test(before) && /(?:ים|ות)$/u.test(noun));
   return { affirmative, explicit, retaining, withdrawal, partial };
@@ -61,6 +67,8 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
   const subjects = new Map<PossibleItem, Action>();
   const stated = new Set<PossibleItem>();
   const inquiries = new Set<PossibleItem>();
+  const opposing = new Set<PossibleItem>();
+  const affirmed = new Set<PossibleItem>();
   const keepItems = new Set<PossibleItem>();
   const topics = new Set<ServiceTopic>();
   const serviceStatements: { topics: ServiceTopic[]; subjects: PossibleItem[]; negative: boolean }[] = [];
@@ -70,6 +78,7 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
   let confirmHuman = false;
   function note(type: PossibleItem, action: Action) {
     const prior = subjects.get(type);
+    if ((prior === 'include' && action === 'exclude') || (prior === 'exclude' && action === 'include')) opposing.add(type);
     subjects.set(type, !prior || prior === action ? action : 'possible');
   }
 
@@ -77,12 +86,12 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
   for (const [index, { text: part, proposals: suggested }] of clauses.entries()) {
     const suggests = (kind: ConversationIntent['kind']) => suggested.some(p => p.kind === kind);
     const clause = part.replace(/\s+/gu, ' ');
-    const matches = mentions(clause);
+    const matches = itemSpans(clause);
     const uncertain = hesitation.test(clause) || conditional.test(clause);
     const negative = negation.test(clause);
     const asking = question.test(clause);
     const contactRequest = contact.test(clause) && recipient.test(clause);
-    const aboutService = ((asking || contactRequest || suggests('callback')) && serviceTopic(clause)) || suggests('service');
+    const aboutService = ((asking || contactRequest || suggests('callback') || (uncertain && !matches.length)) && serviceTopic(clause)) || suggests('service');
     if (aboutService && !negative) {
       requests.add('service');
       for (const topic of serviceTopicsIn(clause)) topics.add(topic);
@@ -113,17 +122,15 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
     const next = clauses[index + 1]?.text ?? '';
     const detached = matches.length === 1 && (qualifier.test(next)
       || (qualifier.test(previous) && !mentions(clauses[index - 2]?.text ?? '').length));
-    const linkedCondition = (other: string) => conditional.test(other) && !mentions(other).length;
-    const hypothetical = conditional.test(clause)
-      || (linkedCondition(previous) && !/[.!?？\n]/u.test(text.slice(clauses[index - 1].end, clauses[index].start)))
+    const linkedCondition = (other: string) => /^(?:(?:רק|גם|זה|תלוי) )*(?:אם|בתנאי) /u.test(other)
+      && conditional.test(other) && !mentions(other).length && !serviceTopic(other);
+    const adjacentCondition = (linkedCondition(previous) && !/[.!?？\n]/u.test(text.slice(clauses[index - 1].end, clauses[index].start)))
       || (linkedCondition(next) && !/[.!?？\n]/u.test(text.slice(clauses[index].end, clauses[index + 1].start)));
-    const alternatives = matches.some((m, i) => i > 0 && /(?:^| )או(?: |$)/u.test(clause.slice(matches[i - 1].end, m.start)));
+    const alternatives = matches.some((m, i) => i > 0 && /(?:^| )או(?: |$)/u.test(m.before));
     let listAction: Action | undefined;
-    matches.forEach(({ type, start, end }, i) => {
-      const before = clause.slice(matches[i - 1]?.end ?? 0, start).trim();
-      const after = clause.slice(end, matches[i + 1]?.start ?? clause.length).trim();
+    matches.forEach(({ type, noun, before, after }, i) => {
       const hint = (kind: ConversationIntent['kind']) => suggested.some(p => p.item === type && p.kind === kind);
-      const { affirmative, explicit, retaining, withdrawal, partial } = itemInstruction(before, clause.slice(start, end), after);
+      const { affirmative, explicit, retaining, withdrawal, partial } = itemInstruction(type, before, noun, after);
       const serviceOnly = (aboutService && !explicit)
         || (negative && (serviceTopic(before) || (/^לא צרי/u.test(after) && serviceTopic(after))));
       if (serviceOnly) {
@@ -131,15 +138,17 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
         return;
       }
       stated.add(type);
-      if (listAction && /^(?:ואת|את)?$/u.test(before) && !after && !explicit && !withdrawal) {
+      const qualifies = hesitation.test(before) || tentativeItem.test(before)
+        || hesitation.test(after) || tentativeItem.test(after) || detached;
+      const hypothetical = conditional.test(before) || conditional.test(after) || adjacentCondition;
+      if (listAction && /^(?:ו?גם )?(?:ואת|את|וגם|גם)?$/u.test(before) && !explicit && !withdrawal
+        && !qualifies && !hypothetical && !alternatives && !negation.test(after) && !veto.test(after)) {
         const action = hint('possible') ? 'possible' : listAction;
         if (action === 'include') keepItems.add(type);
         note(type, action);
         return;
       }
       listAction = undefined;
-      const qualifies = hesitation.test(before) || tentativeItem.test(before)
-        || (!matches[i + 1] && (hesitation.test(after) || tentativeItem.test(after))) || detached;
       if (hypothetical || qualifies || alternatives || ((explicit || retaining || withdrawal) && asking)) {
         listAction = 'possible';
         note(type, 'possible');
@@ -156,6 +165,7 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
         note(type, 'possible');
       } else if (explicit || retaining) {
         if (!negation.test(before) || (i > 0 && affirmative)) {
+          if (affirmative) affirmed.add(type);
           keepItems.add(type);
           listAction = 'include';
           note(type, 'include');
@@ -171,7 +181,7 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
   for (const type of inquiries) if (!stated.has(type)) note(type, 'protect');
   const inventory: Subject[] = Array.from(subjects, ([type, action]) => ({ type, action }));
   for (const { type, action } of inventory) if (action === 'possible') keepItems.delete(type);
-  return { inventory, requests, keepItems, serviceTopics: [...topics], serviceStatements, ambiguousRemoval, declineCallback, confirmHuman };
+  return { inventory, requests, opposing, affirmed, keepItems, serviceTopics: [...topics], serviceStatements, ambiguousRemoval, declineCallback, confirmHuman };
 }
 
 export function hasConversationRequest(text: string): boolean {

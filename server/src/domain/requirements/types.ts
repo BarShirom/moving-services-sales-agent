@@ -1,7 +1,7 @@
 export type RequirementId =
   | 'items'
   | 'item.inclusion'
-  | `${'pickup' | 'dropoff'}.${'city' | 'address' | 'floor' | 'elevator'}`
+  | `${'pickup' | 'dropoff'}.${'city' | 'address' | 'houseNumber' | 'floor' | 'elevator'}`
   | 'requestedDate'
   | 'specialAccessNotes'
   | `item.${'type' | 'support' | 'quantity' | 'size' | 'width' | 'height' | 'depth' | 'disassembly' | 'assembly' | 'photo'}`;

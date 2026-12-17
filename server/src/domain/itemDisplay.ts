@@ -3,15 +3,15 @@ import type { PossibleItem } from './conversation/targetedReply.js';
 
 export const names: Record<PossibleItem, string> = {
   television: 'הטלוויזיה', wardrobe: 'הארון', refrigerator: 'המקרר', washing_machine: 'מכונת הכביסה',
-  box: 'הארגזים', bed: 'המיטה', dresser: 'השידה', sofa: 'הספה', chair: 'הכיסא',
+  box: 'הארגזים', bed: 'המיטה', dresser: 'השידה', sofa: 'הספה', chair: 'הכיסא', table: 'השולחן',
 };
 export const plural: Record<PossibleItem, string> = {
   television: 'טלוויזיות', wardrobe: 'ארונות', refrigerator: 'מקררים', washing_machine: 'מכונות כביסה',
-  box: 'ארגזים', bed: 'מיטות', dresser: 'שידות', sofa: 'ספות', chair: 'כיסאות',
+  box: 'ארגזים', bed: 'מיטות', dresser: 'שידות', sofa: 'ספות', chair: 'כיסאות', table: 'שולחנות',
 };
 export const singular: Record<PossibleItem, string> = {
   television: 'טלוויזיה', wardrobe: 'ארון', refrigerator: 'מקרר', washing_machine: 'מכונת כביסה',
-  box: 'ארגז', bed: 'מיטה', dresser: 'שידה', sofa: 'ספה', chair: 'כיסא',
+  box: 'ארגז', bed: 'מיטה', dresser: 'שידה', sofa: 'ספה', chair: 'כיסא', table: 'שולחן',
 };
 export const feminine = (type: PossibleItem) => ['bed', 'dresser', 'washing_machine', 'sofa', 'television'].includes(type);
 

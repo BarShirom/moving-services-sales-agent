@@ -39,7 +39,8 @@ const keep = /^(?:(?:בעצם|רגע|אז|בבקשה) )*(?:תשאירו?|להש�
 const undecided = /[?？]|(?:^|\s)(?:או|אולי|אם|בתנאי|כנראה|לא בטוח|בין|עד|בערך)(?:\s|$)/u;
 
 function reference(text: string) {
-  return text.trim().replace(instruction, '').replace(/(?: (?:רק|בלבד|בבקשה|מהרשימה))+$/u, '').trim();
+  return text.trim().replace(instruction, '').replace(/(?: (?:רק|בלבד|בבקשה|מהרשימה))+$/u, '')
+    .replace(/ (?:בסוף )?(?:נשאר(?:ת|ים|ות)?|לא עובר(?:ת|ים|ות)?)(?: (?:בבית|בדירה|כאן|פה|אצל ההורים))?$/u, '').trim();
 }
 
 // Match every supported part of a description against the same row. A conflict,
@@ -70,6 +71,7 @@ export function byDescriptor(lead: Lead, type: PossibleItem, value: string, cand
     const bare = word.replace(/^ה/u, '');
     const color = colorOf(bare, type);
     if (color) predicates.push(item => item.characteristics?.color === color);
+    else if (type === 'table' && bare === 'אוכל') predicates.push(item => item.characteristics?.notes?.includes('אוכל') === true);
     else if (type === 'bed' && ['יחיד', 'זוגית', 'ילדים'].includes(bare)) {
       predicates.push(item => item.characteristics?.bedType === (bare === 'יחיד' ? 'SINGLE' : bare === 'זוגית' ? 'DOUBLE' : 'CHILDREN'));
     } else if (type === 'refrigerator' && sizes[bare]) predicates.push(item => item.sizeCategory === sizes[bare]);
@@ -135,7 +137,8 @@ export function requestedScope(lead: Lead, types: PossibleItem[], text: string):
   for (const type of types) {
     const rows = indices(lead, type);
     const clauses = parts.filter(part => mentions(part).some(m => m.type === type));
-    const scoped = clauses.length === 1 ? select(lead, type, clauses[0]) : undefined;
+    const scoped = clauses.length === 1 ? select(lead, type, clauses[0])
+      : clauses.length === 2 && rows.length > 1 ? contrastingTarget(lead, type, clauses) : undefined;
     if (scoped) targets.push(...scoped);
     else if (rows.length === 1 && total(lead.moveDetails.items[rows[0]]) === 1 && type !== 'box'
       && (!clauses.length || (clauses.length === 1 && unqualified(clauses[0], type)))) {
@@ -143,6 +146,13 @@ export function requestedScope(lead: Lead, types: PossibleItem[], text: string):
     } else return removalScope(lead, [type]);
   }
   return removalScope(lead, types, targets);
+}
+
+function contrastingTarget(lead: Lead, type: PossibleItem, clauses: string[]) {
+  for (const [i, clause] of clauses.entries()) {
+    const selected = select(lead, type, clause);
+    if (selected && keptClause(lead, clauses[1 - i], type, selected)) return selected;
+  }
 }
 
 function keptClause(lead: Lead, text: string, type: PossibleItem, targets: Target[]) {

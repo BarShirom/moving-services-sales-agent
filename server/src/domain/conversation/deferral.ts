@@ -1,11 +1,13 @@
 import type { Lead, Location } from '../lead.js';
 import type { ExtractionResult } from '../extraction/types.js';
 import type { NextQuestion, RequirementEvaluation } from '../requirements/types.js';
-import { evidenceByClause, mentions } from './intentEvidence.js';
+import { numberWithoutStreet } from '../requirements/evaluateRequirements.js';
+import { clausesOf, evidenceByClause, mentions } from './intentEvidence.js';
 
 type Ref = NextQuestion['requirements'][number];
 
 const labels: Record<Ref['id'], string> = {
+  'pickup.houseNumber': 'מספר הבית באיסוף', 'dropoff.houseNumber': 'מספר הבית בפריקה',
   'pickup.city': 'עיר האיסוף', 'pickup.address': 'כתובת האיסוף', 'pickup.floor': 'קומת האיסוף',
   'pickup.elevator': 'פרטי המעלית באיסוף', 'dropoff.city': 'עיר הפריקה', 'dropoff.address': 'כתובת הפריקה',
   'dropoff.floor': 'קומת הפריקה', 'dropoff.elevator': 'פרטי המעלית בפריקה', requestedDate: 'תאריך ההובלה',
@@ -23,7 +25,7 @@ export function outstandingLabel(refs: Ref[]): string {
 type Side = 'pickup' | 'dropoff';
 const sides: Side[] = ['pickup', 'dropoff'];
 
-const later = /מאוחר יותר|בהמשך|אחר כך|אח״כ|אח"כ|בערב|הלילה|מחר|כשא(?:גיע|חזור|דע|קבל)|אחרי ש|כשיהיה/u;
+const later = /מאוחר יותר|יותר מאוחר|בהמשך|אחר כך|אח״כ|אח"כ|בערב|הלילה|מחר|כשא(?:גיע|חזור|דע|קבל)|אחרי ש|כשיהיה/u;
 const consultation = /(?:^|\s)ו?(?:אבדוק|אברר|אשאל|אמדוד|(?:צריך|צריכה|חייב|חייבת|עלי|עליי) ל(?:בדוק|ברר|שאול|מדוד))(?!\p{L})/u;
 const send = /(?:^|\s)ו?(?:אשלח|אעדכן|אודיע|אמסור|אשלים|אצלם)(?!\p{L})/u;
 const unavailable = /(?:לא (?:זוכר(?:ת)?|יודע(?:ת)?|בטוח(?:ה)?|סגור(?:ה)?|ידוע(?:ה)?|ברור(?:ה)?|קיבלתי|החלטתי|זמין|סופי)|אין (?:לי|לנו|אצלי)|טרם (?:קיבלתי|נקבע|החלטתי))/u;
@@ -40,8 +42,10 @@ export function isStandaloneDeferral(text: string): boolean {
     || /^(?:אני )?(?:אשלח|אעדכן|אבדוק|אברר) (?:את )?ה?(?:כתובת|תאריך|תמונה|קומה)(?: ה?(?:איסוף|פריקה|הובלה))? (?:בערב|בהמשך|מחר|אחר כך|כשאגיע הביתה)$/u.test(value);
 }
 
-const endpointFields: [keyof Location, RegExp][] = [
-  ['address', /כתובת|כתובות|רחוב|מספר (?:ה)?בית/u], ['city', /(?:^|\s)[ובהל]?עיר(?!\p{L})/u],
+const houseNumber = /מספר ה?בית(?!\p{L})/u;
+const endpointFields: [keyof Location | 'houseNumber', RegExp][] = [
+  ['houseNumber', houseNumber],
+  ['address', /כתובת|כתובות|רחוב/u], ['city', /(?:^|\s)[ובהל]?עיר(?!\p{L})/u],
   ['floor', /קומ(?:ה|ת|ות)/u], ['elevator', /מעלית/u],
 ];
 const itemFields: [Ref['id'], RegExp][] = [
@@ -80,6 +84,14 @@ function endpoint(lead: Lead, clause: string, previous?: NextQuestion): Side | u
   return sides.find(side => previous?.requirements.some(ref => ref.id.startsWith(side + '.')));
 }
 
+// The location attached to the noun takes precedence over a second stop
+// mentioned later without punctuation. Never guess between two named stops.
+function numberSide(lead: Lead, clause: string, previous?: NextQuestion) {
+  const attached = clause.match(/מספר ה?בית (?:של )?[בל]?ה?(איסוף|מוצא|פריקה|יעד)(?!\p{L})/u)
+    ?? clause.match(/(איסוף|מוצא|פריקה|יעד) (?:את )?ה?מספר ה?בית(?!\p{L})/u);
+  return endpoint(lead, attached?.[1] ?? clause, previous);
+}
+
 function deferrals(lead: Lead, text: string, previous?: NextQuestion, intents?: ExtractionResult['intents']) {
   const refs: Ref[] = [];
   const parts = evidenceByClause(text, intents ?? []);
@@ -88,7 +100,7 @@ function deferrals(lead: Lead, text: string, previous?: NextQuestion, intents?: 
     const prior = parts[index - 1]?.text;
     // A topic fragment may precede a pause. Bind the reply to that topic
     // instead of guessing the last requested location or all its fields.
-    const subject = prior && /^(?:לגבי |בקשר ל|בנוגע ל|(?:את )?ה?(?:כתובת|קומת|תאריך|מועד|תמונה|מידות)(?: ה?(?:איסוף|פריקה|יעד|הובלה))?\??$)/u.test(prior)
+    const subject = prior && /^(?:לגבי |בקשר ל|בנוגע ל|(?:את )?ה?(?:כתובת|מספר ה?בית|קומת|תאריך|מועד|תמונה|מידות)(?: [ב]?ה?(?:איסוף|פריקה|יעד|הובלה))?\??$)/u.test(prior)
       && !/\d/u.test(prior) ? prior + ' ' : '';
     const clause = (subject + part.text).replace(/\s+/gu, ' ');
     const kind = delayKind(clause, part.proposals.some(p => p.kind === 'defer'));
@@ -97,7 +109,11 @@ function deferrals(lead: Lead, text: string, previous?: NextQuestion, intents?: 
       continue;
     }
     followUpDate ||= kind === 'promise' && dateValue.test(clause);
-    const fields = endpointFields.filter(([, re]) => re.test(clause.replace(noElevator, '')));
+    const delayed = clause.replace(noElevator, '');
+    // Adjacent facts stay independent unless explicitly joined as subjects
+    // of the same delay (e.g. "את מספר הבית ואת הקומה").
+    const numberAlone = houseNumber.test(delayed) && !/ ו(?:את )?ה?(?:קומה|קומת|מעלית|עיר|רחוב|כתובת|מספר ה?בית)(?!\p{L})/u.test(delayed);
+    const fields = endpointFields.filter(([field, re]) => numberAlone ? field === 'houseNumber' : re.test(delayed));
     const itemFacts = itemFields.filter(([, re]) => re.test(clause));
     const date = dateField.test(clause);
     photoPromise ||= kind === 'promise' && (itemFacts.some(([id]) => id === 'item.photo') ||
@@ -105,7 +121,7 @@ function deferrals(lead: Lead, text: string, previous?: NextQuestion, intents?: 
     named ||= date || !!fields.length || !!itemFacts.length;
     if (date) refs.push({ id: 'requestedDate' });
     for (const [field] of fields) {
-      const side = endpoint(lead, clause, previous);
+      const side = field === 'houseNumber' ? numberSide(lead, clause, previous) : endpoint(lead, clause, previous);
       if (side) refs.push({ id: (side + '.' + field) as Ref['id'] });
     }
     const subjects = mentions(clause);
@@ -125,7 +141,13 @@ function deferrals(lead: Lead, text: string, previous?: NextQuestion, intents?: 
     // postpone the previous address question.
     if (!subjects.length && !(prior && mentions(prior).length) && kind !== 'named') contextual = true;
   }
-  return { refs: named ? refs : contextual ? previous?.requirements ?? [] : [], followUpDate, moveDate, photoPromise };
+  return { refs: named ? refs : contextual ? previous?.requirements ?? [] : [], named, followUpDate, moveDate, photoPromise };
+}
+
+// Even a named delay on a field already satisfied is unrelated to a pending
+// inclusion question. It generates no missing-requirement event.
+export function hasNamedDeferral(lead: Lead, text: string, previous?: NextQuestion, intents?: ExtractionResult['intents']) {
+  return deferrals(lead, text, previous, intents).named;
 }
 
 // Facts applied in the same message take priority. A delay never satisfies or
@@ -138,21 +160,84 @@ export function deferredRequirements(lead: Lead, text: string, evaluation: Requi
       ? [itemIndex === undefined ? { id } : { id, itemIndex }] : []);
 }
 
+const numbered = /^(.*\p{L})\s+([1-9]\d{0,4}[א-ת]?)$/u;
+
+// A partial street is still a useful, visible fact. Remember the narrower
+// missing component independently of whether its question is currently paused.
+export function trackHouseNumbers(lead: Lead, text: string, previous?: NextQuestion, intents?: ExtractionResult['intents']) {
+  const memory = lead.conversation;
+  if (!memory || (!memory.pendingHouseNumbers && !houseNumber.test(text))) return;
+  const { refs } = deferrals(lead, text, previous, intents);
+  const pending = sides.filter(side => {
+    const address = lead.moveDetails[side].address;
+    return (memory.pendingHouseNumbers?.includes(side) || refs.some(r => r.id === side + '.houseNumber'))
+      && !numbered.test(address ?? '') && !numberWithoutStreet(address);
+  });
+  if (pending.length) memory.pendingHouseNumbers = pending;
+  else delete memory.pendingHouseNumbers;
+}
+
+// A number in a message is not evidence for each endpoint. Bind the proposed
+// address to its own clause, the known street or a sole active number question.
+function groundedAddress(lead: Lead, side: Side, address: string, text: string, previous?: NextQuestion) {
+  const current = lead.moveDetails[side].address;
+  const priorNumber = numberWithoutStreet(current) ? current : null;
+  const street = priorNumber ? null : current;
+  const other = side === 'pickup' ? 'dropoff' : 'pickup';
+  const opposite = lead.moveDetails[other].address;
+  const otherStreet = numbered.exec(opposite ?? '')?.[1] ?? opposite;
+  const complete = numbered.exec(address);
+  const askedStreet = previous?.requirements.some(ref => ref.id === side + '.address');
+  const only = previous?.requirements.length === 1 && previous.requirements[0].id === side + '.houseNumber';
+  const number = complete?.[2] ?? address;
+  for (const part of clausesOf(text)) {
+    const clause = part.replace(/\s+/gu, ' ');
+    if (/[?？]|(?:^| )(?:לא|אולי|או|כנראה|אם)(?: |$)/u.test(clause)) continue;
+    if (!numbered.test(street ?? '') && numberWithoutStreet(number)) {
+      // Explicit endpoint followed by a number, even after the other location
+      // in an unpunctuated sentence. A floor or date cannot fill this slot.
+      const stated = clause.match(/(?:^(?:ה?מספר ה?בית )?| ו)ב(איסוף|פריקה|יעד|מוצא) (?:(?:ה?מספר(?: ה?בית)?|זה|הוא) )*([1-9]\d{0,4}[א-ת]?)$/u);
+      if ((only && text.trim() === number) || (stated && endpoint(lead, stated[1]) === side && stated[2] === number)) {
+        return street ? street + ' ' + number : number;
+      }
+    }
+    const named = endpoint(lead, clause);
+    if (named === other || (!named && /איסוף|מוצא|פריקה|יעד/u.test(clause))) continue;
+    const literal = (value: string) => clause.endsWith(value) || clause.includes(value + ' ');
+    if (!named && otherStreet && !numberWithoutStreet(otherStreet) && literal(otherStreet)) continue;
+    if (priorNumber) {
+      if (!askedStreet && named !== side) continue;
+      const proposedStreet = complete?.[2] === priorNumber ? complete[1] : address;
+      if (!/\d/u.test(proposedStreet) && literal(proposedStreet)) return proposedStreet + ' ' + priorNumber;
+    }
+    if (!literal(address)) continue;
+    if (!/\d/u.test(address) && (!street || street === address || named === side)) return address;
+    if (complete && !/קומה|דירה|מעלית/u.test(complete[1]) && (named === side ||
+      (!street && askedStreet) || complete[1] === street)) return address;
+  }
+}
+
 // A promised photo is neither a refusal nor a received image. A date of
 // follow-up is not a move date. Protect those distinctions before merging.
 export function protectDeferrals(lead: Lead, extraction: ExtractionResult, text: string, previous?: NextQuestion): ExtractionResult {
   if (!extraction.moveDetails) return extraction;
   const { refs, followUpDate, moveDate, photoPromise } = deferrals(lead, text, previous, extraction.intents);
-  if (!followUpDate && !refs.length) return extraction;
+  const needsStreet = sides.filter(side => numberWithoutStreet(lead.moveDetails[side].address));
+  if (!followUpDate && !refs.length && !lead.conversation?.pendingHouseNumbers && !needsStreet.length) return extraction;
   const result = structuredClone(extraction);
   const move = result.moveDetails!;
   if (!moveDate && (refs.some(r => r.id === 'requestedDate') || followUpDate)) {
     delete move.requestedDate;
     delete move.requestedTime;
   }
+  const pending = sides.filter(side => lead.conversation?.pendingHouseNumbers?.includes(side) || refs.some(r => r.id === side + '.houseNumber'));
   for (const side of sides) {
     const patch = move[side];
-    if (patch?.address && refs.some(r => r.id === side + '.address') && !text.includes(patch.address)) {
+    if (patch?.address && (pending.includes(side) || needsStreet.includes(side) || (pending.length && numberWithoutStreet(patch.address)))) {
+      const supported = groundedAddress(lead, side, patch.address, text, previous);
+      if (supported) patch.address = supported;
+      else delete patch.address;
+    } else if (patch?.address && refs.some(r => r.id === side + '.address') && !text.includes(patch.address)) {
       delete patch.address;
     }
   }

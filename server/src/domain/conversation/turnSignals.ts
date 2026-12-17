@@ -1,6 +1,6 @@
 import type { Lead } from '../lead.js';
 import type { ExtractionResult } from '../extraction/types.js';
-import { recognizeIntents } from './intents.js';
+import { mentions, recognizeIntents } from './intents.js';
 import { topicList } from './services.js';
 
 // Bounded dialogue signals, never prices, customer-facing model prose or authorizations.
@@ -51,7 +51,15 @@ export function protectUncertainty(lead: Lead, extraction: ExtractionResult, sig
       const scope = lead.conversation?.removalScope;
       if (scope && (scope.types.includes(item.type) || !scope.types.length)
         && lead.moveDetails.items.some(known => known.type === item.type)) return [];
+      // A literal span can still be tagged with the wrong type. It cannot
+      // justify a correction to an unrelated row (or create that row).
+      const conflicting = result.intents?.some(intent => {
+        if (intent.item !== item.type) return false;
+        const named = mentions(intent.evidence);
+        return named.length && named.every(m => m.type !== item.type);
+      });
       const action = signals.inventory.find(i => i.type === item.type)?.action;
+      if (conflicting && action !== 'include') return [];
       if (lead.conversation?.possibleItems.includes(item.type) && action !== 'include') return [];
       if (signals.ambiguousRemoval && !action) return [];
       // A service question cannot add work. An explicit refusal of work on a

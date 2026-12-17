@@ -77,6 +77,12 @@ export function updateInventory(previous: Lead, lead: Lead, signals: TurnSignals
   for (const [type, action] of actions) {
     const possible = memory.possibleItems.includes(type);
     if (action === 'protect' || (action === 'possible' && scope?.types.includes(type))) continue;
+    // Opposing decisions may describe two different rows. Keep both while
+    // resolving a unique target or asking which one, then require confirmation.
+    if (action === 'possible' && signals.opposing.has(type) && rows(type).length > 1 && !possible) {
+      removals.add(type);
+      continue;
+    }
     if (action === 'possible' || (action === 'include' && !possible && type === 'television')) {
       // Reconsidering an existing row also suspends pricing. Preserve its facts
       // until an explicit decision, including a separate confirmation to remove.
@@ -92,7 +98,7 @@ export function updateInventory(previous: Lead, lead: Lead, signals: TurnSignals
         if (!rows(type).length) items.push(createMoveItem(type));
         else if (previous.moveDetails.items.some(row => row.type === type)) messages.push('השארתי את ' + names[type] + ' ברשימה.');
       } else if (rows(type).length) removals.add(type);
-      else messages.push('הבנתי, ' + names[type] + ' לא ברשימת ההובלה.');
+      else messages.push(names[type] + ' לא ברשימת ההובלה.');
     } else if (action === 'exclude') {
       if (rows(type).length) removals.add(type);
       else messages.push(names[type] + ' לא ברשימת ההובלה.');
