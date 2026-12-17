@@ -63,7 +63,7 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
       || (item.photoStatus === 'NOT_AVAILABLE' && partialDimensions && item.dimensionsAvailable !== false);
     const sizeQuestion = item.type === 'refrigerator' && !repeated && (item.quantity ?? 1) === 1
       ? 'איזה מקרר יש לך, קטן, רגיל, גדול או ארבע דלתות?'
-      : `מה הגודל או סוג הדגם של ${label}?`;
+      : item.characteristics ? `מה המידות של ${label} בסנטימטרים?` : `מה הגודל או סוג הדגם של ${label}?`;
     add('item.size', sizeKnown, dimensionsNeeded ? null : sizeQuestion,
       { ...dimensionOptions, applicable: profile?.sizeRelevant === true });
     for (const [axis, title] of [['width', 'הרוחב'], ['height', 'הגובה'], ['depth', 'העומק']] as const) {
@@ -75,7 +75,8 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
     add('item.assembly', item.requiresAssembly !== null, `האם נדרשת הרכבה של ${label} ביעד?`,
       { ...options, applicable: hints.assemblyRelevant ?? profile?.serviceQuestionsRelevant ?? false });
     // Unavailable photos still need human review, but must not be requested again automatically.
-    add('item.photo', item.photoStatus === 'RECEIVED', item.photoStatus === 'NOT_AVAILABLE' ? null : `יש לך תמונה של ${label} לבדיקה? אם אין, אפשר גם למסור מידות.`,
+    const photoQuestion = `יש לך תמונה של ${label} לבדיקה?` + (completeDimensions ? '' : ' אם אין, אפשר גם למסור מידות.');
+    add('item.photo', item.photoStatus === 'RECEIVED', item.photoStatus === 'NOT_AVAILABLE' ? null : photoQuestion,
       { ...options, stage: 'REVIEW', applicable: item.photoStatus !== 'NOT_APPLICABLE' });
   });
   add('specialAccessNotes', hasText(move.specialAccessNotes), 'מה חשוב לדעת על קשיי הגישה במקום?',

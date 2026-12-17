@@ -1,6 +1,7 @@
 import type { Lead } from '../lead.js';
 import type { ExtractionResult } from '../extraction/types.js';
 import { recognizeIntents } from './intents.js';
+import { topicList } from './services.js';
 
 // Bounded dialogue signals, never prices, customer-facing model prose or authorizations.
 export function observeTurn(text: string, proposals?: ExtractionResult['intents']) {
@@ -19,7 +20,7 @@ export function observeTurn(text: string, proposals?: ExtractionResult['intents'
     /^(?:למה|מדוע|בשביל מה) (?:צריך|צריכים|חייבים)(?: לשלוח)? (?:תמונה|צילום)$/u.test(clauses[0]) ||
     /^(?:אתם |אפשר )?(?:לוקחים|מפנים|לפנות|לקחת) (?:גם )?(?:את )?ה?מקרר ה?ישן$/u.test(clauses[0]));
   const human = directHuman || requests.has('human');
-  const defer = requests.has('defer') || /(?:אפשר |בואו? )?(?:להמשיך|נתקדם|נדלג|לדלג) (?:בינתיים|הלאה|לשאלה הבאה)|^(?:אני )?(?:לא (?:זוכר|זוכרת|יודע|יודעת|בטוח|בטוחה)|אין לי מושג|מעדיף לא לענות|לא רוצה לענות)(?: כרגע)?[.!]?$/u.test(value);
+  const defer = requests.has('defer');
   const sizeClauses = clauses.filter(clause => /מקרר/u.test(clause) || !/ארון|שידה|מכונ[הת]|מיטה|ארגז/u.test(clause));
   const informalSize = sizeClauses.map(clause =>
     /^(?:מקרר |ב?גודל )?(בינוני|סטנדרטי)$/u.exec(clause)?.[1]).find(Boolean);
@@ -43,18 +44,27 @@ export function protectUncertainty(lead: Lead, extraction: ExtractionResult, sig
   }
   const fridge = lead.moveDetails.items.find(item => item.type === 'refrigerator');
   if (move.items) {
-    move.items = move.items.filter(item => {
+    move.items = move.items.flatMap(item => {
       const action = signals.inventory.find(i => i.type === item.type)?.action;
-      if (action && action !== 'include') return false;
-      if (lead.conversation?.possibleItems.includes(item.type) && action !== 'include') return false;
-      if (signals.ambiguousRemoval && !action) return false;
-      return true;
-    });
-    for (const item of move.items) {
+      if (lead.conversation?.possibleItems.includes(item.type) && action !== 'include') return [];
+      if (signals.ambiguousRemoval && !action) return [];
+      // A service question cannot add work. An explicit refusal of work on a
+      // known item can update only that flag, even when inventory is protected.
+      const refusal: typeof item = { type: item.type };
+      for (const [topic, flag] of [['פירוק', 'requiresDisassembly'], ['הרכבה', 'requiresAssembly']] as const) {
+        const statements = signals.serviceStatements.filter(s => s.topics.includes(topic) && s.subjects.includes(item.type));
+        if (signals.serviceTopics.includes(topic) && !statements.length) delete item[flag];
+        if (item[flag] === false && statements.some(s => s.negative)) refusal[flag] = false;
+      }
+      if (action && action !== 'include') {
+        return action === 'protect' && Object.keys(refusal).length > 1 && lead.moveDetails.items.some(i => i.type === item.type)
+          ? [refusal] : [];
+      }
       if (item.type === 'refrigerator' && (signals.uncertainSize || (fridge?.quantity ?? 1) > 1)) {
         delete item.sizeCategory;
       }
-    }
+      return [item];
+    });
   }
   return result;
 }
@@ -64,15 +74,14 @@ export function answerQuestion(signals: TurnSignals) {
   if (signals.photoWhy) answers.push('תמונה עוזרת לבדוק את הגודל ואת אופן הנשיאה. בהדגמה אין העלאת תמונות. אפשר למסור מידות או להמשיך בלי תמונה.');
   if (signals.removal) answers.push('פינוי פריט ישן דורש בדיקה של בעל העסק. סימנתי את הבקשה לבדיקה בהדגמה.');
   const callback = signals.requests.has('callback') && !signals.declineCallback;
+  const topics = topicList(signals.serviceTopics);
   if (signals.requests.has('service') && !callback) {
-    answers.push(signals.disconnection
-      ? 'צריך לבדוק עם בעל העסק אם אפשר לבצע גם את הניתוק ומה העלות.'
-      : 'לגבי השירות הנוסף, צריך לבדוק עם בעל העסק אם הוא אפשרי ומה העלות.');
+    answers.push('לגבי ' + (topics || 'השירות הנוסף') + ', צריך לבדוק עם בעל העסק מה אפשרי ומה העלות.');
   }
   if (signals.price) answers.push('המחיר תלוי בפריטים, במסלול ובתנאי הגישה. רק בעל העסק יכול לאשר הצעת מחיר.');
   if (callback) {
-    const topic = signals.disconnection ? ' לגבי הניתוק' : signals.requests.has('service') ? ' לגבי השירות הנוסף' : '';
-    answers.push('סימנתי את בקשתך לחזרה' + topic + ' בהדגמה. לא נשלחה פנייה ואין הבטחה לשיחה.');
+    const topic = topics ? ' לגבי ' + topics : signals.requests.has('service') ? ' לגבי השירות הנוסף' : '';
+    answers.push('סימנתי בהדגמה את בקשתך לחזרה' + topic + '. לא נשלחה פנייה ואין הבטחה לשיחה.');
   }
   return answers.join(' ') || undefined;
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { pricingRules } from './pricingRules.js';
+import { itemCharacteristicsSchema } from '../furnitureTypes.js';
 import type { Lead } from '../lead.js';
 import { ITEM_TYPES } from '../itemTypes.js';
 import { getItemPricingPolicy } from './itemPricingPolicy.js';
@@ -24,6 +25,7 @@ export const pricingInputSchema = z.object({
       type: text.nullable(), quantity: count.nullable(), sizeCategory: text.nullable(),
       photoStatus: z.enum(['REQUIRED', 'RECEIVED', 'NOT_APPLICABLE', 'NOT_AVAILABLE']),
       description: text.nullable(),
+      characteristics: itemCharacteristicsSchema.optional(),
       dimensions: z.object({ width: positive.nullable(), height: positive.nullable(), depth: positive.nullable() }).strict(),
       dimensionsAvailable: z.boolean().nullable(),
       requiresDisassembly: z.boolean().nullable(), requiresAssembly: z.boolean().nullable(),

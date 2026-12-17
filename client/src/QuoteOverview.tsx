@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import type { DemoSnapshot, OwnerSnapshot } from './api';
-import { itemLabel } from './leadPresentation';
+import { describedItem, itemLabel } from './leadPresentation';
 
 import { quoteMoney as money, booleanLabel as yesNo, sizeLabels as sizes } from './displayFormatting';
 
@@ -30,7 +30,7 @@ export function CustomerQuoteOverview({ state, disabled, accepting, onAccept }: 
 export function CustomerScope({ quote, accepted }: { quote: NonNullable<DemoSnapshot['quote']>; accepted: boolean }) {
   return <>
     <strong className="bigprice"><bdi dir="ltr">₪{quote.approvedAmount.toLocaleString('he-IL')}</bdi></strong>
-      <p className="quote-scope">{quote.scope.items.map((item, index) => `${itemLabel(quote.scope.items, index)} (כמות: ${item.quantity ?? 'טרם צוינה'})`).join(' · ') || 'פרטי התכולה טרם צוינו'}<br />
+      <p className="quote-scope">{quote.scope.items.map((item, index) => `${describedItem(itemLabel(quote.scope.items, index), item.description)} (כמות: ${item.quantity ?? 'טרם צוינה'})`).join(' · ') || 'פרטי התכולה טרם צוינו'}<br />
       איסוף: {[quote.scope.pickup.address, quote.scope.pickup.city].filter(Boolean).join(', ') || 'טרם צוין'} (קומה: {quote.scope.pickup.floor ?? 'טרם צוינה'}, מעלית: {yesNo(quote.scope.pickup.elevator)}); פריקה: {[quote.scope.dropoff.address, quote.scope.dropoff.city].filter(Boolean).join(', ') || 'טרם צוינה'} (קומה: {quote.scope.dropoff.floor ?? 'טרם צוינה'}, מעלית: {yesNo(quote.scope.dropoff.elevator)}).
       {' '}מועד מבוקש: <bdi dir="ltr">{[quote.scope.requestedDate, quote.scope.requestedTime].filter(Boolean).join(' · ') || 'טרם צוין'}</bdi>.
     </p>
@@ -60,6 +60,7 @@ export function QuoteOverview({ owner }: { owner: OwnerSnapshot }) {
       <h3>הפריטים שאושרו בהצעה</h3>
       <ul>{summary.scope.items.map((item, index) => <li key={index}>{itemLabel(summary.scope.items, index)} · כמות: {item.quantity ?? 'טרם צוינה'}
         {item.sizeCategory ? ` · גודל: ${sizes[item.sizeCategory] ?? item.sizeCategory}` : ''}
+        {item.description && ' · ' + item.description}
       </li>)}</ul>
       <h3>מסלול וגישה</h3>
       <ul>{(['pickup', 'dropoff'] as const).map(side => <li key={side}>

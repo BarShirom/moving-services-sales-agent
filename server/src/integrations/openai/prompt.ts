@@ -18,6 +18,10 @@ Use [] if absent. Return at most ${MAX_INTENTS} entries, once per kind and item.
 must be a short exact contiguous quote from latestCustomerMessage (up to ${MAX_EVIDENCE_CHARS} characters
 on one line), including the relevant negation or uncertainty. Never write a reply or explanation.
 An intent is a proposal only. Never report an action taken or invent a service, fee or commitment.
+Keep the item and its qualifier together in evidence, even across punctuation. Do not extend
+uncertainty to unrelated clauses. A promise to send details later is a defer intent, not a
+completed field. Preserve independent facts from the same turn. Include the specific service
+in service or callback evidence. Asking whether work is offered does not order that work.
 pendingItems lists undecided types outside confirmed inventory. Use it to resolve references
 only when unambiguous. A short answer applies only to the question actually asked.
 Use possible for uncertain inclusion, confirm or exclude for a definite decision on an
@@ -56,6 +60,8 @@ If multiple existing items share a type, do not guess which one the customer mea
 
 QUANTITIES: distinguish an approximate stated total from an additional count.
 Do not infer quantity=1 from a singular noun. A stated total must be a positive integer.
+Explicit אחד or אחת referring to the item does supply a count. Door and seat counts, bed type
+and dimensions never count items. An item's current assembly state is not a request for work.
 Approximation of a stated count is NOT uncertainty about whether the item exists:
 בערך 15 ארגזים, כ-15 ארגזים, and משהו כמו 15 ארגזים all give box quantity=15.
 בערך עשרים ארגזים gives box quantity=20. Do not discard these explicitly supplied totals.

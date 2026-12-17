@@ -1,6 +1,7 @@
 import type { DemoSnapshot } from './api';
 import type { MoveItem } from '../../server/src/domain/lead';
 import { pricingRules } from '../../server/src/domain/pricing/pricingRules';
+import { formatCharacteristics } from '../../server/src/domain/formatCharacteristics';
 
 type LeadStatus = DemoSnapshot['lead']['status'];
 
@@ -37,11 +38,11 @@ export function statusLabel(state: DemoSnapshot): string {
 }
 
 export const itemNames: Record<string, string> = {
-  television: 'טלוויזיה',
+  television: 'טלוויזיה', sofa: 'ספה',
   refrigerator: 'מקרר', box: 'ארגזים', washing_machine: 'מכונת כביסה', wardrobe: 'ארון', bed: 'מיטה', dresser: 'שידה',
 };
 const namedItems: Record<string, string> = {
-  television: 'הטלוויזיה',
+  television: 'הטלוויזיה', sofa: 'הספה',
   refrigerator: 'המקרר', box: 'הארגזים', washing_machine: 'מכונת הכביסה', wardrobe: 'הארון', bed: 'המיטה', dresser: 'השידה',
 };
 export const requirementLabels: Record<string, string> = {
@@ -63,9 +64,15 @@ export function itemLabel(items: MoveItem[], index: number, definite = false): s
   return items.filter(item => item.type === type).length > 1 ? `${label} (פריט ${index + 1})` : label;
 }
 
+export function describedItem(label: string, description?: string | null): string {
+  if (!description) return label;
+  const name = label === 'מיטה' && /^(?:יחיד|ילדים|קומתיים|תינוק|נוער)(?: |$)/u.test(description) ? 'מיטת' : label;
+  return name + ' ' + description;
+}
+
 export function itemPricingReviewLabel(items: MoveItem[], index: number): string {
   const type = items[index]?.type;
-  const verb = type === 'box' ? 'דורשים' : ['dresser', 'bed', 'washing_machine', 'television'].includes(type ?? '') ? 'דורשת' : 'דורש';
+  const verb = type === 'box' ? 'דורשים' : ['dresser', 'bed', 'washing_machine', 'television', 'sofa'].includes(type ?? '') ? 'דורשת' : 'דורש';
   return `${itemLabel(items, index)}: ${verb} בדיקת תמחור`;
 }
 
@@ -82,13 +89,20 @@ export function presentRequirements(state: DemoSnapshot): { customerMissing: str
   const items = state.lead.moveDetails.items;
   const customerMissing: string[] = [];
   const ownerReview: string[] = [];
-  for (const type of state.lead.conversation?.possibleItems ?? []) {
-    ownerReview.push(`${itemNames[type]}: יש לברר אם לכלול בהובלה לפני הצעת מחיר`);
+  const memory = state.lead.conversation;
+  for (const type of memory?.possibleItems ?? []) {
+    const description = memory?.possibleCharacteristics?.[type];
+    const name = describedItem(itemNames[type], description && formatCharacteristics(description));
+    ownerReview.push(`${name}: יש לברר אם לכלול בהובלה לפני הצעת מחיר`);
   }
   if (state.lead.conversation?.removalAsked) ownerReview.push('נשאלה שאלה על פינוי פריט ישן. השירות טרם אושר.');
-  const memory = state.lead.conversation;
-  if (memory?.callbackRequested) ownerReview.push('בקשה לחזרה טלפונית. לא נוצר קשר מחוץ להדגמה.');
-  if (memory?.serviceAsked) ownerReview.push('שאלה על שירות נוסף. יש לבדוק את הפרטים בשיחה לפני אישור.');
+  if (memory?.callbackRequested) ownerReview.push('בקשה לחזרה טלפונית' + regarding(memory.callbackTopics) + '. לא נוצר קשר מחוץ להדגמה.');
+  if (memory?.serviceAsked) ownerReview.push('שאלה על שירות נוסף' + regarding(memory.serviceTopics) + '. יש לבדוק את הפרטים בשיחה לפני אישור.');
+  if (memory?.deferred.length) {
+    const later = memory.deferred.map(({ id, itemIndex }) =>
+      requirementLabels[id] + (itemIndex === undefined ? '' : ' (' + itemLabel(items, itemIndex) + ')'));
+    ownerReview.push('להשלמה בהמשך · ' + [...new Set(later)].join(', '));
+  }
   if (memory?.cancellationRequested) ownerReview.push('בקשת ביטול ממתינה לבדיקה ידנית.');
   const dimensions = new Set<number>();
   const dimensionIds = ['item.size', 'item.width', 'item.height', 'item.depth'];
@@ -114,6 +128,10 @@ export function presentRequirements(state: DemoSnapshot): { customerMissing: str
   if (volume) ownerReview.push(volume);
   if (state.unappliedItems.length) ownerReview.push('פריטים דומים: נדרשת הבהרה לאיזה פריט שייך העדכון');
   return { customerMissing, ownerReview };
+}
+
+export function regarding(topics?: readonly string[]) {
+  return topics?.length ? ' · ' + topics.join(', ') : '';
 }
 
 export function nextStepLabel(state: DemoSnapshot | null): string {

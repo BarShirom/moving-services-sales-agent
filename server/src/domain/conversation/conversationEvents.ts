@@ -1,5 +1,8 @@
 import type { Lead } from '../lead.js';
 import type { NextQuestion, RequirementEvaluation } from '../requirements/types.js';
+import type { ExtractionResult } from '../extraction/types.js';
+import { deferredRequirements, outstandingLabel } from './deferral.js';
+import { itemLabel } from './inventory.js';
 
 type RequirementRef = NextQuestion['requirements'][number];
 type Fact = { id: string; itemIndex?: number; label: string; value: string | number | boolean | null };
@@ -19,7 +22,7 @@ function facts(lead: Lead): Fact[] {
   for (const side of ['pickup', 'dropoff'] as const) {
     const location = side === 'pickup' ? 'האיסוף' : 'הפריקה';
     for (const [field, label] of [
-      ['city', 'עיר'], ['address', 'כתובת'], ['floor', 'קומת'], ['elevator', 'זמינות המעלית בכתובת'],
+      ['city', 'עיר'], ['address', 'כתובת'], ['floor', 'קומת'], ['elevator', 'מעלית בכתובת'],
     ] as const) {
       result.push({ id: `${side}.${field}`, label: `${label} ${location}`, value: move[side][field] });
     }
@@ -27,16 +30,15 @@ function facts(lead: Lead): Fact[] {
   result.push({ id: 'requestedDate', label: 'תאריך ההובלה', value: move.requestedDate });
   result.push({ id: 'requestedTime', label: 'שעת ההובלה', value: move.requestedTime });
   move.items.forEach((item, itemIndex) => {
+    const target = itemLabel(lead, itemIndex);
     for (const [field, id, label] of [
       ['type', 'type', 'סוג'], ['quantity', 'quantity', 'כמות'], ['sizeCategory', 'size', 'גודל'],
-      ['requiresDisassembly', 'disassembly', 'הצורך בפירוק'], ['requiresAssembly', 'assembly', 'הצורך בהרכבה'],
+      ['requiresDisassembly', 'disassembly', 'צורך בפירוק'], ['requiresAssembly', 'assembly', 'צורך בהרכבה של'],
     ] as const) {
-      const target = item.type === 'refrigerator' && move.items.filter(other => other.type === item.type).length === 1
-        ? 'המקרר' : `פריט ${itemIndex + 1}`;
       result.push({ id: `item.${id}`, itemIndex, label: `${label} ${target}`, value: item[field] });
     }
     for (const [axis, label] of [['width', 'רוחב'], ['height', 'גובה'], ['depth', 'עומק']] as const) {
-      result.push({ id: `item.${axis}`, itemIndex, label: `${label} פריט ${itemIndex + 1}`, value: item.dimensions[axis] });
+      result.push({ id: `item.${axis}`, itemIndex, label: `${label} ${target}`, value: item.dimensions[axis] });
     }
   });
   return result;
@@ -48,6 +50,7 @@ export function sameRequirement(a: { id: string; itemIndex?: number }, b: { id: 
 
 export function identifyConversationEvents(
   previous: Lead, current: Lead, text: string, requirements: RequirementEvaluation, lastQuestion?: NextQuestion,
+  intents?: ExtractionResult['intents'],
 ): ConversationEvent[] {
   const events: ConversationEvent[] = [];
   const before = facts(previous);
@@ -72,24 +75,19 @@ export function identifyConversationEvents(
     events.push({ type: 'ACCESS_DIFFICULTY_RECORDED', notes });
   }
 
-  // Deliberately narrow Hebrew cues; extraction still runs first and retains all supplied facts.
-  const willCheck = /(?:אבדוק|אברר)\s+ו?(?:אעדכן|אודיע)|(?:לא יודע|לא יודעת|לא בטוח|לא בטוחה)\s+כרגע/u.test(text);
-  if (willCheck && lastQuestion) {
-    const pending = lastQuestion.requirements.filter(ref => requirements.requirements.some(result =>
-      sameRequirement(ref, result) && result.status === 'MISSING' && result.question !== null));
-    if (pending.length) events.push({ type: 'CUSTOMER_WILL_CONFIRM_LATER', requirements: pending });
-  }
+  const pending = deferredRequirements(current, text, requirements, lastQuestion, intents);
+  if (pending.length) events.push({ type: 'CUSTOMER_WILL_CONFIRM_LATER', requirements: pending });
   // An unrelated update may answer another concern before returning to the date.
   // Only the wording changes here; this hint never extracts or validates a fact.
   const mentionsDate = /היום|מחר|תאריך|יום|שבוע|שבת|\d{1,2}[/.]\d{1,2}/u.test(text);
-  if (!willCheck && (events.length === 0 || mentionsDate) && current.moveDetails.requestedDate === null
+  if (!pending.length && (events.length === 0 || mentionsDate) && current.moveDetails.requestedDate === null
     && lastQuestion?.requirements.length === 1 && lastQuestion.requirements[0].id === 'requestedDate') {
     events.push({ type: 'DATE_CLARIFICATION_REQUIRED' });
   }
   return events;
 }
 
-export function acknowledgeEvent(event: ConversationEvent): string | undefined {
+export function acknowledgeEvent(event: Exclude<ConversationEvent, { type: 'CORRECTION_APPLIED' }>): string | undefined {
   switch (event.type) {
     case 'REQUESTED_DATE_RECORDED': {
       const [year, month, day] = event.date.split('-');
@@ -98,17 +96,17 @@ export function acknowledgeEvent(event: ConversationEvent): string | undefined {
     case 'DATE_CLARIFICATION_REQUIRED':
       // This event changes the question wording, without satisfying or removing it.
       return undefined;
-    case 'CORRECTION_APPLIED': {
-      const sizes: Record<string, string> = { SMALL: 'קטן', REGULAR: 'רגיל', LARGE: 'גדול', FOUR_DOOR: 'ארבע דלתות' };
-      const value = typeof event.value === 'boolean' ? (event.value ? 'כן' : 'לא')
-        : event.label.startsWith('גודל') ? sizes[event.value] ?? event.value : event.value;
-      return `הבנתי, עדכנתי את ${event.label} ל-${value}.`;
-    }
     case 'ACCESS_DIFFICULTY_RECORDED':
       // Repeat the recorded meaning without inferring direction, location, or elevator availability.
       return `הבנתי, רשמתי את פרטי הגישה: ${event.notes.replace(/[.!?\s]+$/u, '')}.`;
-    case 'CUSTOMER_WILL_CONFIRM_LATER':
-      return 'אין בעיה, כשתדע אפשר לעדכן אותי.';
+    case 'CUSTOMER_WILL_CONFIRM_LATER': {
+      const id = event.requirements[0].id;
+      if (event.requirements.length === 1 && id === 'requestedDate') return 'אין בעיה, כשתדע אפשר לעדכן אותי.';
+      const label = outstandingLabel(event.requirements);
+      if (id === 'item.photo') return 'את התמונה נשאיר להמשך. בהדגמה אין אפשרות להעלות תמונות.';
+      return id.endsWith('.floor') ? 'אין בעיה, כשתדע אפשר לעדכן אותי לגבי ' + label + '.'
+        : 'את ' + label + ' אפשר להשלים בהמשך.';
+    }
     case 'EXTRA_INFORMATION_RECEIVED':
       return 'מעולה, קיבלתי.';
   }

@@ -3,7 +3,9 @@ import { targetedReply, type Reply } from './targetedReply.js';
 import { answerQuestion, observeTurn, protectUncertainty, type TurnSignals } from './turnSignals.js';
 import { updateInventory } from './inventory.js';
 import { planTurn } from './turnPolicy.js';
-import { buildConversationResponse, handoffText, type ConversationResponse } from './buildConversationResponse.js';
+import { isStandaloneDeferral, protectDeferrals } from './deferral.js';
+import { enrichFurniture } from './furniture.js';
+import { appliedChanges, buildConversationResponse, handoffText, type ConversationResponse } from './buildConversationResponse.js';
 import { randomUUID } from 'node:crypto';
 import type { Lead } from '../lead.js';
 import { extractMessage } from '../extraction/extractMessage.js';
@@ -31,12 +33,17 @@ export function processCustomerMessage(
 function applyCustomerExtraction(
   lead: Lead, text: string, reply: Reply, context: RequirementContext, signals: TurnSignals, lastQuestion?: NextQuestion,
 ): ProcessCustomerMessageResult {
-  const extraction = protectUncertainty(lead, reply.extraction, signals);
+  if (signals.requests.has('callback') && !signals.serviceTopics.length
+    && /(?:לגבי זה|בעניין הזה|על זה|בנושא הזה)/u.test(text) && lead.conversation?.serviceTopics?.length === 1) {
+    signals.serviceTopics = [...lead.conversation.serviceTopics];
+  }
+  const extraction = protectDeferrals(lead, protectUncertainty(lead, reply.extraction, signals), text, lastQuestion);
   const merged = mergeExtraction(lead, extraction);
   // The merge copies move facts. Keep dialogue memory independent for before/after comparisons.
   if (lead.conversation) merged.lead.conversation = structuredClone(lead.conversation);
   if (reply.unavailablePhoto !== undefined) merged.lead.moveDetails.items[reply.unavailablePhoto].photoStatus = 'NOT_AVAILABLE';
   const inventory = updateInventory(lead, merged.lead, signals, reply);
+  enrichFurniture(lead, merged.lead, text, signals, lastQuestion);
   const timestamp = new Date().toISOString();
   const withMessage: Lead = {
     ...merged.lead,
@@ -45,19 +52,19 @@ function applyCustomerExtraction(
   };
   const updatedLead = updateLeadReadiness(withMessage, context);
   const requirements = evaluateRequirements(updatedLead, context);
+  // Compare like rows when a confirmed removal shifts inventory indices.
+  const before = reply.changeAnswer && lead.conversation?.pendingChange?.kind === 'remove'
+    ? { ...lead, moveDetails: { ...lead.moveDetails, items: updatedLead.moveDetails.items } } : lead;
+  const events = identifyConversationEvents(before, updatedLead, text, requirements, lastQuestion, reply.extraction.intents);
   const confirmedHandoff = reply.changeAnswer && lead.conversation?.pendingChange?.kind === 'human';
   if (signals.human || confirmedHandoff || updatedLead.conversation?.cancellationRequested) {
     updatedLead.status = 'HUMAN_HANDOFF';
     if (updatedLead.conversation) delete updatedLead.conversation.followUp;
     requirements.nextQuestion = null;
-    const acknowledgement = [inventory, answerQuestion(signals)].filter(Boolean).join(' ') || undefined;
+    const acknowledgement = [appliedChanges(before, updatedLead, events), inventory, answerQuestion(signals)].filter(Boolean).join(' ') || undefined;
     return { lead: updatedLead, extraction, unappliedItems: merged.unappliedItems, acknowledgement,
       requirements, nextQuestion: null, responseText: [acknowledgement, handoffText].filter(Boolean).join(' ') };
   }
-  // Compare like rows when a confirmed removal shifts inventory indices.
-  const before = reply.changeAnswer && lead.conversation?.pendingChange?.kind === 'remove'
-    ? { ...lead, moveDetails: { ...lead.moveDetails, items: updatedLead.moveDetails.items } } : lead;
-  const events = identifyConversationEvents(before, updatedLead, text, requirements, lastQuestion);
   const guidance = planTurn(updatedLead, requirements, lastQuestion, events, reply, signals, text);
   const acknowledgement = [inventory, guidance].filter(Boolean).join(' ') || undefined;
   return {
@@ -87,7 +94,8 @@ export async function processCustomerMessageWithExtractor(
   const context = structuredClone(options.requirementsContext ?? {});
   const lastQuestion = structuredClone(options.lastQuestion);
   const signals = observeTurn(text);
-  const local = signals.standalone ? { extraction: {} } : targetedReply(snapshot, text, lastQuestion, options.referenceDate);
+  const local = signals.standalone ? { extraction: {} } : targetedReply(snapshot, text, lastQuestion, options.referenceDate)
+    ?? (lastQuestion?.requirements.length && isStandaloneDeferral(text) ? { extraction: {} } : undefined);
   const reply = local ?? { extraction: await options.extractor({
     lead: structuredClone(snapshot), text, referenceDate: options.referenceDate, lastQuestion: structuredClone(lastQuestion),
   }) };

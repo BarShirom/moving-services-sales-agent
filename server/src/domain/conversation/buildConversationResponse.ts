@@ -1,4 +1,5 @@
 import { acknowledgeEvent, type ConversationEvent } from './conversationEvents.js';
+import { itemLabel, names } from './inventory.js';
 import type { Lead } from '../lead.js';
 import type { RequirementEvaluation } from '../requirements/types.js';
 
@@ -9,12 +10,44 @@ export interface ConversationResponse {
   responseText: string;
 }
 
-function itemLabel(lead: Lead, index: number): string {
-  const labels: Record<string, string> = {
-    refrigerator: 'המקרר', wardrobe: 'הארון', dresser: 'השידה', bed: 'המיטה', washing_machine: 'מכונת הכביסה',
-  };
-  const type = lead.moveDetails.items[index]?.type;
-  return type && Object.hasOwn(labels, type) ? labels[type] : `פריט ${index + 1}`;
+// Compare the resolved inventory and verified corrections. A proposal alone
+// cannot establish that an addition or change actually happened.
+export function appliedChanges(previous: Lead | undefined, lead: Lead, events: ConversationEvent[]): string | undefined {
+  const sizes: Record<string, string> = { SMALL: 'קטן', REGULAR: 'רגיל', LARGE: 'גדול', FOUR_DOOR: 'ארבע דלתות' };
+  const corrections = events.filter(event => event.type === 'CORRECTION_APPLIED');
+  const pieces = corrections.map(event => {
+    if (typeof event.value === 'boolean') return (event.value ? 'עדכנתי שיש ' : 'עדכנתי שאין ') + event.label;
+    const value = event.label.startsWith('גודל') ? sizes[event.value] ?? event.value : event.value;
+    return `עדכנתי את ${event.label} ל־${value}`;
+  });
+  if (previous) {
+    const added: string[] = [];
+    for (const [index, item] of lead.moveDetails.items.entries()) {
+      const old = previous.moveDetails.items[index];
+      if (!item.type) continue;
+      if (!previous.moveDetails.items.some(row => row.type === item.type)) {
+        if (item.type === 'box' && item.quantity) added.push(item.quantity === 1 ? 'ארגז אחד' : item.quantity + ' ארגזים');
+        else added.push('את ' + itemLabel(lead, index));
+      } else if (old?.type === item.type && item.description && old.description !== item.description) {
+        pieces.push('עדכנתי את תיאור ' + itemLabel(lead, index) + ' (' + item.description + ')');
+      }
+    }
+    if (added.length) pieces.push('הוספתי ' + joinList(added));
+  }
+  // The next question already names its own candidate. Mention only other
+  // newly unresolved items, without repeating the same question twice.
+  const followUp = lead.conversation?.followUp;
+  const pending = lead.conversation?.possibleItems.filter(type => !previous?.conversation?.possibleItems.includes(type)
+    && !(followUp?.kind === 'inclusion' && followUp.type === type)) ?? [];
+  const notice = pending.length ? 'נשאר לברר אם להעביר גם את ' + pending.map(type => names[type]).join(' ואת ') + '.' : undefined;
+  if (!pieces.length) return notice;
+  const extra = events.length === 1 && events[0].type === 'EXTRA_INFORMATION_RECEIVED';
+  return (corrections.length ? 'הבנתי, ' : extra ? 'קיבלתי, ' : '') + joinList(pieces) + '.' + (notice ? ' ' + notice : '');
+}
+
+function joinList(pieces: string[]) {
+  const last = pieces.at(-1)!;
+  return pieces.length > 1 ? pieces.slice(0, -1).join(', ') + (/^\d/u.test(last) ? ' ו־' : ' ו') + last : pieces[0];
 }
 
 export function buildConversationResponse(
@@ -25,6 +58,8 @@ export function buildConversationResponse(
   const finalPendingSummary = !requirements.nextQuestion && !waitingForCustomer && !requirements.readyForPricing
     && ['COLLECTING_INFORMATION', 'READY_FOR_PRICING'].includes(lead.status) && pendingDimensions.length > 0;
   const acknowledgements = new Set<string>();
+  const changes = appliedChanges(previousLead, lead, events);
+  if (changes) acknowledgements.add(changes);
   if (acknowledgement) acknowledgements.add(acknowledgement);
   for (const [index, item] of lead.moveDetails.items.entries()) {
     acknowledgement = undefined;
@@ -50,7 +85,7 @@ export function buildConversationResponse(
     }
     if (acknowledgement) acknowledgements.add(acknowledgement);
   }
-  for (const event of events.filter(event => event.type !== 'EXTRA_INFORMATION_RECEIVED')) {
+  for (const event of events.filter(event => event.type !== 'EXTRA_INFORMATION_RECEIVED' && event.type !== 'CORRECTION_APPLIED')) {
     const message = acknowledgeEvent(event);
     if (message) acknowledgements.add(message);
   }

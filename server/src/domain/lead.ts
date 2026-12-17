@@ -1,4 +1,5 @@
 import type { ConversationState } from './conversation/turnPolicy.js';
+import type { ItemCharacteristics } from './furnitureTypes.js';
 
 export type LeadStatus =
   | 'COLLECTING_INFORMATION'
@@ -26,6 +27,7 @@ export interface MoveItem {
   sizeCategory: string | null;
   photoStatus: 'REQUIRED' | 'RECEIVED' | 'NOT_APPLICABLE' | 'NOT_AVAILABLE';
   description: string | null;
+  characteristics?: ItemCharacteristics;
   dimensions: Dimensions;
   // null: availability unknown; false: explicitly unavailable now; true: can supply.
   // Actual known values live in dimensions; availability never satisfies a requirement.

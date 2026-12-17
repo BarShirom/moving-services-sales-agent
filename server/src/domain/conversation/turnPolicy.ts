@@ -5,6 +5,9 @@ import type { NextQuestion, RequirementEvaluation } from '../requirements/types.
 import { sameRequirement, type ConversationEvent } from './conversationEvents.js';
 import { oneFridge, type PossibleItem, type Reply } from './targetedReply.js';
 import { answerQuestion, type TurnSignals } from './turnSignals.js';
+import type { ServiceTopic } from './services.js';
+import type { ItemCharacteristics } from '../furnitureTypes.js';
+import { outstandingLabel } from './deferral.js';
 
 type Ref = NextQuestion['requirements'][number];
 type FollowUp =
@@ -17,9 +20,12 @@ export interface ConversationState {
   followUp?: FollowUp;
   deferred: Ref[];
   possibleItems: PossibleItem[];
+  possibleCharacteristics?: Partial<Record<PossibleItem, ItemCharacteristics>>;
   deferredItems: PossibleItem[];
   removalAsked?: boolean;
   serviceAsked?: boolean;
+  serviceTopics?: ServiceTopic[];
+  callbackTopics?: ServiceTopic[];
   callbackRequested?: boolean;
   cancellationRequested?: boolean;
   pendingChange?: PendingChange;
@@ -72,18 +78,16 @@ export function planTurn(
       if (!memory.deferred.some(other => sameRequirement(ref, other))) memory.deferred.push(ref);
     }
   }
-  if (deferred.length) postpone(deferred);
-  else if (signals.defer && remaining.length) {
-    postpone(remaining);
-    message = [answer, 'אפשר להמשיך. השארתי את הפרט החסר להשלמה בהמשך.'].filter(Boolean).join(' ');
-  }
+  postpone(deferred);
   function choose() {
     return selectNextQuestion(evaluation.requirements.map(result =>
       memory.deferred.some(ref => sameRequirement(ref, result)) ? { ...result, question: null } : result));
   }
   let next = choose();
-  // With no other useful question, an explicit request to resume can reopen a paused fact.
-  if (!previous && !next && /^(?:אפשר להמשיך|נמשיך|אפשר לחזור לזה)[?.!]?$/u.test(text.trim())) {
+  // Reopen only when invited. Filtering a satisfied field above never
+  // reopens other deferred fields as a side effect.
+  const resume = /^(?:(?:אפשר |בואו? )?(?:להמשיך|נמשיך|לחזור לזה|נחזור לזה)|(?:מה )?(?:עוד )?(?:חסר|צריך להשלים)|יש לי עכשיו את הפרטים)[?.!]?$/u.test(text.trim());
+  if (!previous && (!next || next.requirements[0]?.id === 'items') && resume) {
     memory.deferred = [];
     memory.deferredItems = [];
     next = choose();
@@ -128,22 +132,32 @@ export function planTurn(
   if (signals.photoWhy && next?.requirements[0].id === 'item.photo') {
     next.text = 'יש לך מידות, או שנמשיך בלי תמונה?';
   }
-  const candidate = memory.possibleItems.find(type => !memory.deferredItems.includes(type));
+  const candidates = memory.possibleItems.filter(type => !memory.deferredItems.includes(type));
   if (memory.pendingChange) {
-    const question = changeQuestion(memory.pendingChange);
+    const question = changeQuestion(memory.pendingChange, lead);
     next = { text: question, requirements: [{ id: 'item.inclusion' }] };
     memory.followUp = { kind: 'change', text: question };
-  } else if (candidate && (!next || next.requirements[0]?.id === 'items')) {
-    const retry = prior?.kind === 'inclusion' && prior.type === candidate;
-    if (retry && (prior.retried || signals.defer)) {
-      memory.deferredItems.push(candidate);
-      message = [message, 'נשאר לברר עם בעל העסק אם לכלול את ' + names[candidate] + ' לפני הצעת מחיר.'].filter(Boolean).join(' ');
-    } else {
+  } else if (memory.possibleItems.length && (!next || next.requirements[0]?.id === 'items')) {
+    next = null;
+    if (prior?.kind === 'inclusion' && prior.type === candidates[0] && (prior.retried || signals.defer)) {
+      memory.deferredItems.push(prior.type);
+      candidates.shift();
+      message = [message, 'נשאר לברר עם בעל העסק אם לכלול את ' + names[prior.type] + ' לפני הצעת מחיר.'].filter(Boolean).join(' ');
+    }
+    const candidate = candidates[0];
+    if (candidate) {
+      const retry = prior?.kind === 'inclusion' && prior.type === candidate;
       const question = retry
         ? 'לכלול את ' + names[candidate] + ' בהובלה? אפשר לענות כן או לא.'
         : 'להעביר גם את ' + names[candidate] + '?';
       next = { text: question, requirements: [{ id: 'item.inclusion' }] };
       memory.followUp = { kind: 'inclusion', type: candidate, text: question, retried: retry };
+    }
+  }
+  if (!next && previous && memory.deferred.length && !memory.pendingChange && !memory.possibleItems.length) {
+    const outstanding = memory.deferred.filter(ref => !deferred.some(other => sameRequirement(ref, other)));
+    if (outstanding.length && prior?.kind !== 'retry' && prior?.kind !== 'regular') {
+      message = [message, 'נשאר להשלים את ' + outstandingLabel(outstanding) + '. אפשר לעדכן כשיהיו פרטים.'].filter(Boolean).join(' ');
     }
   }
   if (memory.followUp || memory.deferred.length || memory.possibleItems.length || memory.removalAsked

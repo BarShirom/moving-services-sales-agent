@@ -84,6 +84,31 @@ function checkOwnerRequests(ui: DocumentFragment, callbackExpected: boolean) {
   }
 }
 
+test('specific service, postponed pickup and tentative furniture survive the strict wire format and both owner layouts', async () => {
+  const initial = facts('none', true);
+  const item = facts('type').items[0];
+  const evidence = 'מיטת יחיד, עדיין לא החלטתי';
+  initial.items = [{ ...item, type: 'wardrobe', quantity: set(4) }, { ...item, type: 'bed' }];
+  initial.intents = [{ kind: 'possible', item: 'bed', evidence }];
+  const first = await turn(freshOwnerState(), 'ארון ארבע דלתות מהרצליה לרעננה. ' + evidence + '. האם אתם אורזים?', initial);
+  const result = await turn(first, 'את כתובת האיסוף אברר בערב. תתקשרו אלי לגבי האריזה', facts('none'));
+  const { lead, responseText, nextQuestion } = result.customer;
+  assert.deepEqual(lead.moveDetails.items.map(i => [i.type, i.quantity]), [['wardrobe', null]]);
+  assert.equal(lead.moveDetails.items[0].characteristics?.doorCount, 4);
+  assert.deepEqual(lead.conversation?.possibleItems, ['bed']);
+  assert.deepEqual(lead.conversation?.deferred, [{ id: 'pickup.address' }]);
+  assert.equal(nextQuestion?.requirements.some(r => r.id === 'pickup.address'), false);
+  assert.match(responseText, /לחזרה.*אריזה.*לא נשלחה/u);
+  const ui = render(result);
+  checkOwnerRequests(ui, true);
+  for (const selector of ['#ownerBody .owner-requests', '.compactOwner .latest .owner-requests', '.review-list']) {
+    assert.match(ui.querySelector(selector)!.textContent!, /אריזה/u);
+  }
+  assert.match(ui.querySelector('.review-list')!.textContent!, /מיטת יחיד.*לברר/u);
+  assert.match(ui.querySelector('.review-list')!.textContent!, /להשלמה בהמשך.*איסוף/u);
+  assert.match(ui.querySelector('.item-row')!.textContent!, /4 דלתות/u);
+});
+
 const openings = { full: facts('one', true), partial: facts('one'), empty: facts('none') };
 const updates = { empty: facts('none'), washerOnly: facts('type'), repeatKnownCount: facts('one') };
 for (const [level, initial] of Object.entries(openings)) {

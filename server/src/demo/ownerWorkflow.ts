@@ -40,7 +40,7 @@ function invalidateSentQuote(state: OwnerDemoState): void {
 }
 function unresolvedDetails(state: OwnerDemoState): string[] {
   const conversation = state.customer.lead.conversation;
-  const names: Record<string, string> = { refrigerator: 'מקרר', box: 'ארגזים', wardrobe: 'ארון', dresser: 'שידה', bed: 'מיטה', washing_machine: 'מכונת כביסה', television: 'טלוויזיה' };
+  const names: Record<string, string> = { refrigerator: 'מקרר', box: 'ארגזים', wardrobe: 'ארון', dresser: 'שידה', bed: 'מיטה', washing_machine: 'מכונת כביסה', television: 'טלוויזיה', sofa: 'ספה' };
   const itemName = (index?: number) => index === undefined ? 'ההובלה' : names[state.customer.lead.moveDetails.items[index]?.type ?? ''] ?? `פריט ${index + 1}`;
   const titles: Record<string, string> = {
     'item.support': 'תמחור ההובלה דורש החלטת בעל העסק', 'item.photo': 'תמונה לא התקבלה',
@@ -52,8 +52,8 @@ function unresolvedDetails(state: OwnerDemoState): string[] {
     FLOORS: 'עבודת המדרגות לא חושבה', BOXES: 'נפח הארגזים דורש תמחור ידני', SPECIAL_DIFFICULTY: 'קשיי גישה דורשים בדיקה', EXTRA_STOP_ACCESS: 'גישה בנקודות נוספות דורשת בדיקה' };
   return [...new Set([
     ...(conversation?.removalAsked ? ['פינוי פריט ישן נשאל בנפרד ואינו מאושר בהצעה'] : []),
-    ...(conversation?.serviceAsked ? ['שאלת שירות דורשת בדיקה נפרדת של בעל העסק'] : []),
-    ...(conversation?.callbackRequested ? ['הלקוח ביקש שיחזרו אליו. הבקשה נשמרה בהדגמה בלבד'] : []),
+    ...(conversation?.serviceAsked ? [(conversation.serviceTopics?.join(', ') ?? 'שירות נוסף') + ' · נדרשת בדיקה נפרדת של בעל העסק'] : []),
+    ...(conversation?.callbackRequested ? ['הלקוח ביקש שיחזרו אליו' + (conversation.callbackTopics?.length ? ' לגבי ' + conversation.callbackTopics.join(', ') : '') + '. הבקשה נשמרה בהדגמה בלבד'] : []),
     ...[...state.customer.requirements.missingRequired, ...state.customer.requirements.pendingReview]
       .map(requirement => `${itemName(requirement.itemIndex)}: ${titles[requirement.id] ?? 'פרטים דורשים בדיקת בעל העסק'}`),
     ...(state.pricingEvaluation?.omittedComponents ?? []).map(part => `${itemName(part.itemIndex)}: ${omitted[part.code] ?? 'רכיב דורש תמחור ידני'}`),

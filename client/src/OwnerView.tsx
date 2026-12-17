@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { OwnerSnapshot, OwnerAction } from './api';
 import { AgentState } from './AgentState';
-import { presentRequirements, requirementLabels, itemLabel, itemNames } from './leadPresentation';
+import { presentRequirements, requirementLabels, itemLabel, itemNames, regarding } from './leadPresentation';
 import { QuoteOverview } from './QuoteOverview';
 import { ownerMoney as money, quoteMoney } from './displayFormatting';
 import { OwnerPricingCard, PriceSummary } from './OwnerPricingCard';
@@ -139,7 +139,7 @@ export function OwnerView(props: OwnerProps) {
   const done = status === 'WON' && !memory?.pendingChange;
   const requests = [
     memory?.callbackRequested && 'בקשה לחזרה טלפונית',
-    memory?.serviceAsked && 'בירור שירות נוסף',
+    memory?.serviceAsked && 'בירור שירות נוסף' + regarding(memory.serviceTopics),
     memory?.cancellationRequested && 'בקשת ביטול לבדיקה',
   ].filter(Boolean).join(' · ');
   const token = { leadId: customer.lead.id, revision: owner.revision };

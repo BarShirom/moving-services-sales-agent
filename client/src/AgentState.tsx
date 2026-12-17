@@ -18,6 +18,7 @@ export function AgentState({ state }: { state: DemoSnapshot | null }) {
           <span className="item-symbol"><Icon name="box" /></span><div><strong>{itemNames[item.type ?? ''] ?? item.type ?? 'פריט לא מזוהה'}</strong>
             <div className="item-details">{[
               item.sizeCategory && (sizes[item.sizeCategory] ?? item.sizeCategory),
+              item.description,
               item.quantity !== null && `כמות: ${item.quantity}`,
               ...(['width', 'height', 'depth'] as const).map(axis => item.dimensions[axis] !== null && `${labels[`item.${axis}`]}: ${item.dimensions[axis]} ס״מ`),
               item.requiresDisassembly !== null && `פירוק: ${answer(item.requiresDisassembly)}`,

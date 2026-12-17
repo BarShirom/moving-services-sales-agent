@@ -8,7 +8,7 @@ import { namedTarget } from './intents.js';
 import type { ItemType } from '../itemTypes.js';
 
 type Ref = NextQuestion['requirements'][number];
-export type PossibleItem = ItemType | 'television';
+export type PossibleItem = ItemType | 'television' | 'sofa';
 export type Reply = {
   extraction: ExtractionResult;
   declinedCategory?: boolean;
@@ -27,7 +27,7 @@ export function oneFridge(lead: Lead, ref: Ref) {
 }
 
 function booleanAnswer(value: string) {
-  if (/^(?:כן|נכון|בדיוק|כן נכון)$/u.test(value)) return true;
+  if (/^(?:כן|נכון|בדיוק|כן,? (?:נכון|בדיוק))$/u.test(value)) return true;
   if (/^(?:לא|לא נכון)$/u.test(value)) return false;
   return undefined;
 }

@@ -1,7 +1,7 @@
 import type { OwnerSnapshot } from './api';
 import type { ReviewReason, PricingComponent, OmittedComponent } from '../../server/src/domain/pricing/types';
 import type { MoveItem } from '../../server/src/domain/lead';
-import { highBoxVolumeLabel, itemLabel, itemPricingReviewLabel } from './leadPresentation';
+import { highBoxVolumeLabel, itemLabel, itemPricingReviewLabel, regarding } from './leadPresentation';
 import { sizeLabels as sizes } from './displayFormatting';
 
 const omittedLabels: Record<string, string> = { BOXES: 'ארגזים: כמות לא ידועה או נפח חריג', DISTANCE: 'מרחק: טרם נמסר מרחק מספרי', SPECIAL_DIFFICULTY: 'קושי גישה: נדרשת בדיקה', EXTRA_STOP_ACCESS: 'גישה בנקודות נוספות',
@@ -72,10 +72,10 @@ export function reviewNotes(owner: OwnerSnapshot) {
   const notes = new Map<string, { label: string; confidenceDeduction: number }>();
   const memory = owner.customer.lead.conversation;
   if (memory?.serviceAsked) {
-    notes.set('service', { label: 'שירות נוסף מחייב בדיקה נפרדת ואינו מאושר אוטומטית.', confidenceDeduction: 0 });
+    notes.set('service', { label: 'בירור שירות נוסף' + regarding(memory.serviceTopics) + '. נדרשת בדיקה נפרדת לפני אישור.', confidenceDeduction: 0 });
   }
   if (memory?.callbackRequested) {
-    notes.set('callback', { label: 'הלקוח ביקש שיחזרו אליו. לא נוצר קשר מחוץ להדגמה.', confidenceDeduction: 0 });
+    notes.set('callback', { label: 'הלקוח ביקש שיחזרו אליו' + regarding(memory.callbackTopics) + '. לא נוצר קשר מחוץ להדגמה.', confidenceDeduction: 0 });
   }
   if (memory?.removalAsked) {
     notes.set('removal', { label: 'פינוי פריט ישן דורש תשובה נפרדת ואינו כלול בהצעה.', confidenceDeduction: 0 });
