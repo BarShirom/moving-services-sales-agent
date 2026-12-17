@@ -2,6 +2,40 @@ import type { OwnerSnapshot } from './api';
 import { ownerMoney as money } from './displayFormatting';
 import { componentLabel, omittedLabel, reviewNotes } from './ownerPricingPresentation';
 
+/** Always render server amounts. Approval never changes the engine subtotal. */
+export function PriceSummary({ owner }: { owner: OwnerSnapshot }) {
+  const evaluation = owner.pricingEvaluation;
+  const quote = owner.currentQuote;
+  const finalized = quote?.status === 'SENT' || quote?.status === 'ACCEPTED';
+  if (!finalized && (!evaluation || owner.pricingStale)) return null;
+  const partial = evaluation?.completeness === 'PARTIAL_RECOMMENDATION';
+  const label = finalized ? (quote.status === 'SENT' ? 'מחיר שנשלח' : 'מחיר שאישר הלקוח')
+    : partial ? 'סכום חלקי' : 'המלצת מחיר';
+  const amount = finalized ? quote.approvedAmount : evaluation?.suggestedAmount;
+  return <div className="reviewBox owner-price-summary">
+    <div className="row calculated-subtotal">
+      {amount == null ? <strong>נדרש תמחור ידני</strong> : <>
+        <strong>{label}</strong><bdi dir="ltr" className="amount">₪{amount.toLocaleString('he-IL')}</bdi>
+      </>}
+    </div>
+    {evaluation && !owner.pricingStale && <>
+      {!finalized && !!evaluation.omittedComponents.length && <div className="finalization-omissions">
+        <p>להשלמה במחיר הסופי</p>
+        <ul>{evaluation.omittedComponents.map((part, index) => <li key={index}>{omittedLabel(part, owner)}</li>)}</ul>
+      </div>}
+      {evaluation.suggestedAmount !== null && <details>
+        <summary>{partial ? 'איך חושב הסכום החלקי?' : 'איך חושבה ההמלצה?'}</summary>
+        {evaluation.breakdown.map((part, index) => <div className="row" key={index}>
+          <span>{componentLabel(part, owner)}</span><bdi dir="ltr">₪{part.amount.toLocaleString('he-IL')}</bdi>
+        </div>)}
+        <div className="total"><strong>{partial ? 'סכום חלקי' : 'המלצה לפני אישור'}</strong>
+          <bdi dir="ltr">₪{evaluation.suggestedAmount.toLocaleString('he-IL')}</bdi>
+        </div>
+      </details>}
+    </>}
+  </div>;
+}
+
 export function OwnerPricingCard({ owner, pending, onRecalculate }: {
   owner: OwnerSnapshot;
   pending: boolean;

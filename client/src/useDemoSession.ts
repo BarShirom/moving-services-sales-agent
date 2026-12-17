@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { DemoApiError, demoRequest, ownerRequest, type OwnerSnapshot, type DemoSnapshot } from './api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  DemoApiError, demoRequest, ownerAction, ownerPricing, ownerRequest,
+  type DemoSnapshot, type OwnerAction, type OwnerSnapshot,
+} from './api';
 
 function hasProgress(state: DemoSnapshot | null, owner: OwnerSnapshot | null): boolean {
   if (!state) return false;
@@ -9,14 +12,63 @@ function hasProgress(state: DemoSnapshot | null, owner: OwnerSnapshot | null): b
     || Object.values(move.dropoff).some(value => value !== null) || move.requestedDate || move.requestedTime
     || move.specialAccessNotes || owner?.reviews.length || owner?.pricingEvaluation);
 }
-/** Session data and request orchestration. UI focus and owner form drafts stay in their views.
- * Reads may establish a session; only explicit event handlers dispatch mutations.
- */
+
+type Operation = 'initial' | 'refresh' | 'reconnect' | 'send' | 'accept' | 'reset' | 'owner';
+type Snapshot = { customer: DemoSnapshot; owner: OwnerSnapshot | null; minRevision: number };
+type Update = { leadId: string; revision: number };
+const channelName = 'moving-demo-session';
+const stale = () => new DemoApiError('STALE_REVIEW', 'הפנייה השתנתה. רעננו את המידע לפני הפעולה הבאה.');
+const replaced = () => new DemoApiError('SESSION_EXPIRED', 'ההדגמה הקודמת הסתיימה או הוחלפה. התחילו הדגמה חדשה.');
+
+function checkIdentity(customer: DemoSnapshot, expected?: string) {
+  const id = customer?.lead?.id;
+  if (!id || (expected && expected !== id) || (customer.quote && customer.quote.leadId !== id)) throw replaced();
+}
+
+function sameQuote(a: DemoSnapshot['quote'], b: DemoSnapshot['quote']) {
+  return a?.id === b?.id && a?.version === b?.version && a?.approvedAmount === b?.approvedAmount;
+}
+
+function confirmSnapshot(owner: OwnerSnapshot, previous: Snapshot | null, posted?: DemoSnapshot): Snapshot {
+  const customer = owner.customer;
+  checkIdentity(customer, previous?.customer.lead.id);
+  const quote = owner.currentQuote;
+  if (!Number.isSafeInteger(owner.revision) || owner.revision < (previous?.minRevision ?? 0)
+    || !sameQuote(quote ?? undefined, customer.quote) || quote?.status !== customer.quote?.status
+    || (quote && quote.leadId !== customer.lead.id)) throw stale();
+  // The server projects the same customer object in both endpoints. Never pair
+  // a POST with an earlier transcript or a different decision from another tab.
+  if (posted && (customer.lead.status !== posted.lead.status
+    || customer.lead.messages.at(-1)?.id !== posted.lead.messages.at(-1)?.id
+    || !sameQuote(customer.quote, posted.quote) || customer.quote?.status !== posted.quote?.status)) throw stale();
+  return { customer, owner, minRevision: owner.revision };
+}
+
+// Serialize cookie-issuing reads across tabs. Never queue a user mutation
+// behind another tab's work: it may already be stale when the lock is released.
+async function coordinate(write: boolean, run: () => Promise<boolean>) {
+  if (!navigator.locks) return run();
+  return navigator.locks.request(channelName, { ifAvailable: write }, lock => {
+    if (!lock) throw stale();
+    return run();
+  });
+}
+
+function openChannel() {
+  // Embedded or privacy-restricted browsers can deny cross-tab messaging.
+  try { return window.BroadcastChannel ? new window.BroadcastChannel(channelName) : null; }
+  catch { return null; }
+}
+
+/** Both roles share one snapshot. Only explicit event handlers may issue POSTs. */
 export function useDemoSession() {
-  const [state, setState] = useState<DemoSnapshot | null>(null);
-  const [view, setView] = useState<'customer' | 'owner'>('customer');
-  const [owner, setOwner] = useState<OwnerSnapshot | null>(null);
-  const [ownerBusy, setOwnerBusy] = useState(false);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const state = snapshot?.customer ?? null;
+  const owner = snapshot?.owner ?? null;
+  const current = useRef<Snapshot | null>(null);
+  const inFlight = useRef<symbol | null>(null);
+  const channel = useRef<BroadcastChannel | null>(null);
+  const [operation, setOperation] = useState<Operation | null>('initial');
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [errorCode, setErrorCode] = useState('');
@@ -24,53 +76,55 @@ export function useDemoSession() {
   const [knownAiUnavailable, setKnownAiUnavailable] = useState(false);
   const [notice, setNotice] = useState('');
   const [expired, setExpired] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<'send' | 'accept' | 'reset' | null>(null);
   const [retryUntil, setRetryUntil] = useState(0);
   const [aiRetryUntil, setAiRetryUntil] = useState(0);
   const [now, setNow] = useState(Date.now);
   const [confirmation, setConfirmation] = useState(false);
   const [recoveryVersion, setRecoveryVersion] = useState(0);
-  const busy = loading || pending !== null || ownerBusy;
+  const pending = operation === 'send' || operation === 'accept' || operation === 'reset' ? operation : null;
+  const busy = operation !== null;
+  const loading = operation === 'initial' || operation === 'reconnect';
+  const needsRefresh = !!state && !owner && operation !== 'refresh';
   const retrySeconds = Math.max(0, Math.ceil((retryUntil - now) / 1000));
   const aiRetrySeconds = Math.max(0, Math.ceil((aiRetryUntil - now) / 1000));
   const messageCooldown = aiRetrySeconds > 0 && state?.lead.status !== 'HUMAN_HANDOFF';
-  const blocked = busy || expired || confirmation || retrySeconds > 0;
-  const aiUnavailableError = ['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED', 'AI_NOT_CONFIGURED', 'AI_BUSY', 'AI_RATE_LIMITED', 'EXTRACTION_FAILED', 'AI_INPUT_LIMIT'].includes(errorCode);
-  const aiUnavailable = knownAiUnavailable || aiUnavailableError;
+  const blocked = busy || !owner || expired || confirmation || retrySeconds > 0;
+  const confirmBeforeReset = hasProgress(state, owner) || !!text.trim();
 
-  function clearError() {
-    setError('');
-    setErrorCode('');
-    setFailedSend(false);
-  }
+  const commit = useCallback((value: Snapshot | null) => {
+    current.current = value;
+    setSnapshot(value);
+  }, []);
 
-  const handleError = useCallback((error: unknown, messageSubmission = false) => {
-    const code = error instanceof DemoApiError ? error.code : '';
+  const handleError = useCallback((failure: unknown, {
+    messageSubmission = false, readFailed = false, minRevision,
+  }: { messageSubmission?: boolean; readFailed?: boolean; minRevision?: number } = {}) => {
+    const error = failure instanceof DemoApiError ? failure : new DemoApiError('UNKNOWN', 'לא ניתן להשלים את הפעולה כרגע.');
+    const { code, retryAfterSeconds } = error;
     setFailedSend(messageSubmission);
     setErrorCode(code);
+    setError(error.message);
     if (['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED', 'AI_NOT_CONFIGURED'].includes(code)) setKnownAiUnavailable(true);
-    setError(error instanceof Error ? error.message : 'לא ניתן להשלים את הפעולה כרגע.');
-    if (error instanceof DemoApiError && error.retryAfterSeconds && ['SESSION_RATE_LIMITED', 'SESSION_CAPACITY', 'RATE_LIMITED', 'PROTECTION_CAPACITY'].includes(code)) {
+    if (retryAfterSeconds) {
       const receivedAt = Date.now();
       setNow(receivedAt);
-      setRetryUntil(receivedAt + error.retryAfterSeconds * 1000);
-    }
-    if (error instanceof DemoApiError && error.retryAfterSeconds && ['AI_RATE_LIMITED', 'AI_BUSY'].includes(code)) {
-      const receivedAt = Date.now();
-      setNow(receivedAt);
-      setAiRetryUntil(receivedAt + error.retryAfterSeconds * 1000);
+      if (['AI_RATE_LIMITED', 'AI_BUSY'].includes(code)) setAiRetryUntil(receivedAt + retryAfterSeconds * 1000);
+      if (['SESSION_RATE_LIMITED', 'SESSION_CAPACITY', 'RATE_LIMITED', 'PROTECTION_CAPACITY'].includes(code)) {
+        setRetryUntil(receivedAt + retryAfterSeconds * 1000);
+      }
     }
     if (code === 'SESSION_EXPIRED') {
-      // Clear every stale quote/review binding, retaining only the unsent draft.
-      setState(null);
-      setOwner(null);
-      setView('customer');
-      setConfirmation(false);
+      commit(null);
       setExpired(true);
       setNotice('');
+    } else if (readFailed || ['STALE_REVIEW', 'ACTION_UNAVAILABLE', 'BUSY', 'NETWORK_ERROR', 'UNKNOWN'].includes(code)) {
+      // A lost response may have committed on the server. Require a GET
+      // before either role can act again, preserving the draft and transcript.
+      const previous = current.current;
+      if (previous) commit({ ...previous, owner: null, minRevision: minRevision ?? previous.minRevision });
     }
-  }, []);
+    setConfirmation(false);
+  }, [commit]);
 
   const coolingDown = now < Math.max(retryUntil, aiRetryUntil);
   useEffect(() => {
@@ -79,117 +133,156 @@ export function useDemoSession() {
     return () => window.clearInterval(timer);
   }, [retryUntil, aiRetryUntil, coolingDown]);
 
+  const run = useCallback(async (
+    expected: Snapshot | null, kind: Operation, mutate?: () => Promise<DemoSnapshot | OwnerSnapshot>,
+  ): Promise<boolean> => {
+    // Guard two clicks before React renders, plus handlers retained from a prior render.
+    if (inFlight.current || current.current !== expected) return false;
+    const id = Symbol(kind);
+    inFlight.current = id;
+    const active = () => inFlight.current === id;
+    setOperation(kind);
+    setConfirmation(false);
+    setError('');
+    setErrorCode('');
+    setFailedSend(false);
+    setNotice('');
+    let posted: DemoSnapshot | undefined;
+    try {
+      return await coordinate(!!mutate, async () => {
+        if (!active()) return false;
+        const result = await mutate?.();
+        if (!active()) return false;
+        if (mutate && !result) throw stale();
+        if (result && !('customer' in result)) {
+          checkIdentity(result, kind === 'reset' ? undefined : expected?.customer.lead.id);
+          if (kind === 'reset' && result.lead.id === expected?.customer.lead.id) throw stale();
+          if (kind === 'accept' && !sameQuote(result.quote, expected?.customer.quote)) throw stale();
+          posted = result;
+          // A repeated affirmative on an already accepted quote is idempotent.
+          const repeated = expected?.customer.quote?.status === 'ACCEPTED' && result.quote?.status === 'ACCEPTED'
+            && result.lead.messages.at(-1)?.id === expected.customer.lead.messages.at(-1)?.id;
+          const minRevision = kind === 'reset' ? 0 : (expected?.minRevision ?? 0) + (repeated ? 0 : 1);
+          commit({ customer: result, owner: null, minRevision });
+          setOperation('refresh');
+          if (kind !== 'accept') setText('');
+          if (kind === 'reset') setNotice('התחלנו הדגמה חדשה. השיחה וההצעה הקודמות הוסרו.');
+        }
+        const next = result && 'customer' in result ? result : await ownerRequest();
+        if (!active()) return false;
+        const confirmed = confirmSnapshot(next, current.current, posted);
+        if (kind === 'owner' && next.revision <= (expected?.minRevision ?? 0)) throw stale();
+        commit(confirmed);
+        setExpired(false);
+        if (kind === 'reconnect') {
+          setRecoveryVersion(value => value + 1);
+          setNotice('המידע עודכן. שום הודעה או אישור לא נשלחו שוב.');
+        }
+        if (kind === 'refresh' && next.revision !== expected?.minRevision) setNotice('המידע מעודכן.');
+        // Only invalidate other tabs. Never import business data from them.
+        channel.current?.postMessage({ leadId: next.customer.lead.id, revision: next.revision });
+        return true;
+      });
+    } catch (failure) {
+      if (active()) {
+        if (mutate && (posted || !(failure instanceof DemoApiError) || ['NETWORK_ERROR', 'UNKNOWN'].includes(failure.code))) {
+          channel.current?.postMessage(null);
+        }
+        handleError(failure, { messageSubmission: kind === 'send' && !posted, readFailed: !mutate || !!posted });
+      }
+      return false;
+    } finally {
+      if (active()) {
+        inFlight.current = null;
+        setOperation(null);
+      }
+    }
+  }, [commit, handleError]);
+
   useEffect(() => {
-    let active = true;
-    demoRequest().then(result => { if (active) setState(result); })
-      .catch(error => { if (active) handleError(error); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [handleError]);
+    let mounted = true;
+    function invalidate(update?: Update) {
+      const previous = current.current;
+      if (!previous || !mounted) return;
+      const differentLead = update && update.leadId !== previous.customer.lead.id;
+      if (update && !differentLead && update.revision <= previous.minRevision) return;
+      inFlight.current = null;
+      setOperation(null);
+      setNotice('');
+      handleError(differentLead ? replaced() : stale(), { minRevision: update?.revision });
+    }
+    // A tab restored from the back/forward cache may have missed updates.
+    function restored(event: PageTransitionEvent) {
+      if (event.persisted) invalidate();
+    }
+    // StrictMode tears down the first effect before this microtask runs.
+    queueMicrotask(() => { if (mounted) void run(null, 'initial'); });
+    window.addEventListener('pageshow', restored);
+    channel.current = openChannel();
+    if (channel.current) {
+      channel.current.onmessage = ({ data }) => {
+        if (data === null) invalidate();
+        else if (typeof data?.leadId === 'string' && Number.isSafeInteger(data.revision)) invalidate(data);
+      };
+    }
+    return () => {
+      mounted = false;
+      inFlight.current = null;
+      window.removeEventListener('pageshow', restored);
+      channel.current?.close();
+      channel.current = null;
+    };
+  }, [run, handleError]);
 
   async function send() {
     if (blocked || messageCooldown || !text.trim() || !state) return;
-    clearError();
-    setNotice('');
-    setPending('send');
-    try {
-      const displayedQuote = state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
-      setState(await demoRequest('/message', text, displayedQuote));
-      setText('');
-      // A local date reply can succeed while AI remains closed. A successful
-      // response does not prove provider availability or reopen its budget.
-    } catch (error) { handleError(error, true); }
-    finally { setPending(null); }
+    const quote = state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
+    await run(snapshot, 'send', () => demoRequest('/message', text, quote));
   }
 
   async function acceptQuote() {
     const quote = state?.quote;
     if (blocked || !state || !quote || quote.status !== 'SENT' || state.lead.status !== 'QUOTE_SENT' || quote.leadId !== state.lead.id) return;
-    clearError();
-    setNotice('');
-    setPending('accept');
-    try {
-      // The same deterministic endpoint and current displayed quote binding as a typed acceptance.
-      // Never send or clear the customer's separate unsent draft.
-      setState(await demoRequest('/message', 'מאשר', quote));
-      if (text.trim()) setNotice('אישור ההצעה נשלח. טיוטת ההודעה נשמרה ולא נשלחה.');
-    } catch (error) { handleError(error); }
-    finally { setPending(null); }
+    const ok = await run(snapshot, 'accept', () => demoRequest('/message', 'מאשר', quote));
+    if (ok && text.trim() && current.current?.customer.quote?.status === 'ACCEPTED') {
+      setNotice('אישור ההצעה נשלח. טיוטת ההודעה נשמרה ולא נשלחה.');
+    }
+  }
+
+  async function act(action: OwnerAction) {
+    if (blocked || !owner || action.leadId !== owner.customer.lead.id || action.revision !== owner.revision
+      || ('pricingEvaluationId' in action && action.pricingEvaluationId !== owner.pricingEvaluation?.id)) return false;
+    const allowed = {
+      APPROVE: owner.actions.approve, ADJUST_PRICE: owner.actions.adjust,
+      REQUEST_MORE_INFO: owner.actions.requestMoreInfo, TAKE_OVER_CONVERSATION: owner.actions.takeOver,
+    };
+    if (!allowed[action.action]) return false;
+    return run(snapshot, 'owner', () => ownerAction(action));
+  }
+
+  async function recalculate() {
+    if (blocked || !owner?.actions.recalculate) return false;
+    return run(snapshot, 'owner', () => ownerPricing({ leadId: owner.customer.lead.id, revision: owner.revision }));
   }
 
   async function reset() {
-    if (busy || expired || !state || retrySeconds > 0) return;
-    setConfirmation(false);
-    clearError();
-    setPending('reset');
-    try {
-      setState(await demoRequest('/reset'));
-      setOwner(null);
-      setView('customer');
-      setText('');
-      setNotice('התחלנו הדגמה חדשה. השיחה וההצעה הקודמות הוסרו.');
-    } catch (error) { handleError(error); }
-    finally { setPending(null); }
-  }
-
-  async function reconnect() {
-    if (busy || retrySeconds > 0) return;
-    // GET only. Never replay a customer message, quote acceptance or owner action.
-    setLoading(true);
-    clearError();
-    setState(null);
-    setOwner(null);
-    setView('customer');
-    setConfirmation(false);
-    try {
-      setState(await demoRequest());
-      setExpired(false);
-      setRecoveryVersion(current => current + 1);
-      setNotice('ההדגמה פתוחה. אם נשמרה טיוטה, בדקו אותה ולחצו על שלח כשתרצו. שום הודעה לא נשלחה שוב.');
-    } catch (error) { handleError(error); }
-    finally { setLoading(false); }
+    if (busy || expired || !owner || retrySeconds > 0) return;
+    if (!confirmation && confirmBeforeReset) return;
+    await run(snapshot, 'reset', () => demoRequest('/reset'));
   }
 
   function requestReset() {
     if (blocked || !state) return;
-    if (hasProgress(state, owner) || text.trim()) setConfirmation(true);
+    if (confirmBeforeReset) setConfirmation(true);
     else void reset();
   }
 
-  function cancelReset() {
-    setConfirmation(false);
-  }
-
-  async function switchView(next: 'customer' | 'owner') {
-    if (blocked || view === next) return;
-    setLoading(true);
-    clearError();
-    try {
-      const result = next === 'owner' ? await ownerRequest() : null;
-      const customer = result?.customer ?? await demoRequest();
-      // Cookie-issuing GETs can replace an expired session without a 401 response.
-      if (state && customer.lead.id !== state.lead.id) {
-        handleError(new DemoApiError('SESSION_EXPIRED', 'ההדגמה הקודמת הסתיימה או הוחלפה. התחילו הדגמה חדשה.'));
-        return;
-      }
-      setState(customer);
-      setOwner(result);
-      setView(next);
-    } catch (error) { handleError(error); }
-    finally { setLoading(false); }
-  }
-
-  function updateOwner(value: OwnerSnapshot) {
-    setOwner(value);
-    setState(value.customer);
-  }
-
   return {
-    state, owner, view, text, setText, error, errorCode, failedSend, notice, expired, loading,
+    state, owner, text, setText, error, errorCode, failedSend, notice, expired, loading, needsRefresh,
     pending, confirmation, busy, blocked, retrySeconds, aiRetrySeconds,
-    messageCooldown, knownAiUnavailable, aiUnavailableError, aiUnavailable,
-    recoveryVersion, hasProgress: hasProgress(state, owner), send, acceptQuote,
-    reset, reconnect, requestReset, cancelReset, switchView, updateOwner,
-    setOwnerBusy, handleError,
+    messageCooldown, knownAiUnavailable, recoveryVersion, send, acceptQuote,
+    reset, requestReset, cancelReset: () => setConfirmation(false), act, recalculate,
+    refresh: async () => !blocked && run(snapshot, 'refresh'),
+    reconnect: async () => !busy && retrySeconds === 0 && run(snapshot, 'reconnect'),
   };
 }

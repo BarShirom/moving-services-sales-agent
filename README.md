@@ -6,11 +6,13 @@ A Hebrew RTL sales-workflow demo built by Bar Shirom. Customer messages become s
 
 ## Try the workflow
 
-1. Start in the customer conversation with synthetic move details. Loading the example only fills an editable draft; submit it deliberately to begin collection.
-2. Answer the relevant missing questions, then switch to the owner view to review pricing, complete required acknowledgements and approve a final quote.
-3. Switch back to the customer view and explicitly accept the current quote. Coordination remains manual outside the demo.
+Play both roles in one temporary session. On desktop the customer conversation is on the right and the owner panel is on the left. On a phone, the latest owner update appears below the conversation. Tap **פרטים** to inspect the move.
 
-Sending messages can invoke AI extraction when the operator-controlled allowance is available. Loading an example, switching views and accepting an unchanged quote do not call the provider. Reset requires confirmation when meaningful progress exists. Recovery preserves an unsent draft and never replays messages or approvals.
+1. As the customer, type synthetic move details or choose **טעינת הודעה לדוגמה** to fill an editable draft. Send the message and answer the follow-up questions. Watch the owner panel update as the agent collects facts.
+2. As the owner, choose **בדיקה ואישור מחיר** when ready. Review the calculation, account for any missing costs and complete the required confirmations. Approve and send the final price.
+3. As the customer, check the quote that appears in the conversation and explicitly accept it. Both panels show that manual coordination is pending. No one contacts a moving company or reserves a date.
+
+Sending a message can invoke AI extraction when the operator-controlled allowance is available. Loading a draft, opening details and accepting an unchanged quote do not call the provider. Reset requires confirmation when meaningful progress exists. Recovery preserves an unsent draft and never replays messages or approvals.
 
 ## Run offline
 

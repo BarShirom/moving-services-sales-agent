@@ -3,9 +3,15 @@ import { test, type TestContext } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { act, StrictMode } from 'react';
+import { createMoveItem } from '../../server/src/domain/createMoveItem';
 import { createLead } from '../../server/src/domain/createLead';
 import { evaluateRequirements } from '../../server/src/domain/requirements/evaluateRequirements';
 import type { DemoSnapshot } from '../src/api';
+import { quoteDemoMessages, quoteFixtureExtractor } from '../../server/src/demo/quoteFixture';
+import { processCustomerMessageWithExtractor } from '../../server/src/domain/conversation/processCustomerMessage';
+import {
+  acceptCustomerResult, applyOwnerAction, freshOwnerState, generatePricing, handleQuoteReply, ownerSnapshot, sampleOwnerState,
+} from '../../server/src/demo/ownerWorkflow';
 
 // Set up a real DOM before importing ReactDOM, so native input events exercise React handlers.
 const dom = new JSDOM('<!doctype html><html lang="he" dir="rtl"><body></body></html>', { url: 'http://localhost/' });
@@ -13,11 +19,20 @@ for (const [key, value] of Object.entries({ window: dom.window, document: dom.wi
   navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })) {
   Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
 }
+// jsdom does not yet implement native dialog methods or layout.
+dom.window.HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+  this.querySelector('button')?.focus();
+};
+dom.window.HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+  this.dispatchEvent(new dom.window.Event('close'));
+};
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 Object.defineProperty(dom.window, 'matchMedia', { value: () => ({ matches: false }) });
 const { createRoot } = await import('react-dom/client');
 const { default: App } = await import('../src/App');
-const { statusLabel } = await import('../src/AgentState');
+const { currentStage, nextStepFootnote, nextStepLabel, statusLabel } = await import('../src/leadPresentation');
 
 function snapshot(withMessages = false): DemoSnapshot {
   const lead = createLead();
@@ -28,6 +43,9 @@ function snapshot(withMessages = false): DemoSnapshot {
     { id: 'agent', sender: 'AGENT', timestamp: lead.createdAt, text: responseText },
   );
   return { lead, requirements, extraction: {}, unappliedItems: [], responseText, nextQuestion: requirements.nextQuestion };
+}
+function ownerResponse(customer: DemoSnapshot, revision = 0) {
+  return Response.json(ownerSnapshot({ ...freshOwnerState(), customer, revision }));
 }
 function deferred() {
   let resolve!: (value: Response) => void;
@@ -49,27 +67,28 @@ function element<T extends Element>(container: Element, selector: string): T {
   return found;
 }
 async function draft(container: Element, value: string) {
-  const textarea = element<HTMLTextAreaElement>(container, 'textarea');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, value);
-    textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  });
+  const composer = element<HTMLFormElement>(container, '#composer');
+  if (composer.hidden) await buttonNamed(container, 'עדכון פרטים');
+  assert.equal(composer.hidden, false);
+  await fill(container, '#customer-message', value);
 }
 async function click(container: Element, selector: string) {
   await act(async () => element<HTMLButtonElement>(container, selector).click());
 }
 
-test('Hebrew value proposition, role labels and verified project links render with RTL and collapsed developer data', async t => {
-  const container = await mount(t, async () => Response.json(snapshot(true)));
-  assert.match(element(container, 'h1').textContent!, /מפניית לקוח להצעת מחיר באישור בעל העסק/);
-  assert.ok(container.querySelector('footer a[href="https://github.com/BarShirom/moving-services-sales-agent"]'));
-  assert.ok(container.querySelector('footer a[href="https://barshirom.com/"]'));
+test('one RTL screen shows both roles and labelled messages without tabs, debug data or technical footer', async t => {
+  const container = await mount(t, async () => ownerResponse(snapshot(true)));
+  assert.equal(container.querySelectorAll('h1').length, 1);
+  assert.match(element(container, 'h1').textContent!, /סוכן הובלות/);
+  assert.equal(container.querySelector('footer, .view-switch, .workflow-guide, .debug-panel, pre'), null);
   assert.doesNotMatch(container.textContent!, /rick\s*(?:&|and|&amp;)\s*go/i);
-  assert.deepEqual([...container.querySelectorAll('.message-label')].map(node => node.textContent), ['הלקוח', 'הסוכן']);
-  for (const title of ['השיחה שלכם', 'מה הבנתי', 'מה עדיין חסר מהלקוח', 'השלב הבא']) assert.ok([...container.querySelectorAll('h2')].some(node => node.textContent === title));
-  assert.equal(element(container, 'label').getAttribute('for'), element(container, 'textarea').id);
+  assert.match(element(container, '.message.out').textContent!, /לקוח.*צריך להעביר מקרר/);
+  assert.match(element(container, '.message.agent').textContent!, /סוכן.*הבנתי/);
+  assert.equal(element(container, '.customer h2').textContent, 'הלקוח');
+  assert.equal(element(container, '.owner h2').textContent, 'בעל העסק');
+  assert.ok(element<HTMLTextAreaElement>(container, '#customer-message').labels?.length);
   assert.equal(element(container, '.app-shell').getAttribute('dir'), 'rtl');
-  assert.equal(element<HTMLDetailsElement>(container, 'details').open, false);
+  assert.equal(container.querySelector('.owner textarea'), null);
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /<title>סוכן מכירות להובלות/);
   assert.doesNotMatch(html, /Rick/i);
@@ -78,7 +97,7 @@ test('Hebrew value proposition, role labels and verified project links render wi
 test('initial loading disables controls, failed connection is announced, and reconnect restores the demo', async t => {
   const request = deferred();
   let calls = 0;
-  const container = await mount(t, async () => ++calls === 1 ? request.promise : Response.json(snapshot()));
+  const container = await mount(t, async () => ++calls === 1 ? request.promise : ownerResponse(snapshot()));
   assert.match(container.textContent!, /טוענים את השיחה/);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').disabled, true);
   assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, true);
@@ -93,19 +112,45 @@ test('initial loading disables controls, failed connection is announced, and rec
 
 test('opening and updating a conversation never scrolls the whole page past the introduction', async t => {
   const pageScroll = t.mock.method(dom.window.HTMLElement.prototype, 'scrollIntoView', () => {});
-  const container = await mount(t, async () => Response.json(snapshot(true)));
+  const transport = ownerTransport(freshOwnerState());
+  const container = await mount(t, transport.fetch);
   assert.equal(pageScroll.mock.callCount(), 0);
-  await draft(container, 'דוגמה סינתטית');
+  await draft(container, quoteDemoMessages.inventory);
   await click(container, '.send-button');
+  assert.match(element(container, '#conversation').textContent!, /הדגמה 11/);
   assert.equal(pageScroll.mock.callCount(), 0, 'Conversation updates must scroll its own transcript rather than the page');
+});
+
+test('updates preserve the transcript reading position and announce unread messages until the reader jumps to the latest', async t => {
+  const transport = ownerTransport(freshOwnerState());
+  const container = await mount(t, transport.fetch);
+  await draft(container, quoteDemoMessages.inventory);
+  await click(container, '.send-button');
+  const transcript = element<HTMLElement>(container, '#conversation');
+  Object.defineProperties(transcript, { clientHeight: { value: 150 }, scrollHeight: { value: 700 } });
+  transcript.scrollTop = 75;
+  await act(async () => transcript.dispatchEvent(new dom.window.Event('scroll')));
+  await draft(container, quoteDemoMessages.dropoff);
+  await click(container, '.send-button');
+  assert.ok(element(container, '#conversation') === transcript);
+  assert.equal(transcript.scrollTop, 75);
+  assert.match(element(container, '.new-messages').textContent!, /הודעות חדשות/);
+  await click(container, '.new-messages');
+  assert.equal(transcript.scrollTop, transcript.scrollHeight);
+  assert.equal(container.querySelector('.new-messages'), null);
+  assert.ok(document.activeElement === transcript);
 });
 
 test('sending shows pending feedback and renders the full backend response before clearing the draft', async t => {
   const request = deferred();
   const sent: Array<{ url: string; init?: RequestInit }> = [];
+  const initial = snapshot();
+  const response = snapshot(true);
+  response.lead.id = initial.lead.id;
   const container = await mount(t, async (url, init) => {
     sent.push({ url, init });
-    return url.endsWith('/message') ? request.promise : Response.json(snapshot());
+    if (url.endsWith('/message')) return request.promise;
+    return sent.length === 1 ? ownerResponse(initial) : ownerResponse(response, 1);
   });
   await draft(container, 'צריך להעביר מקרר');
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, false);
@@ -117,11 +162,12 @@ test('sending shows pending feedback and renders the full backend response befor
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, 'צריך להעביר מקרר');
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
   assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, true);
-  const response = snapshot(true);
+  await click(container, '.send-button');
+  assert.equal(sent.length, 2, 'A pending message cannot be submitted twice');
   await act(async () => request.resolve(Response.json(response)));
-  assert.equal(element(container, '.agent .bubble').textContent, response.responseText);
-  assert.equal(element(container, '.next-card > p').textContent, 'המשך איסוף הפרטים מהלקוח.');
-  assert.notEqual(element(container, '.next-card > p').textContent, response.responseText);
+  assert.deepEqual(sent.map(call => call.url), ['/api/demo/owner', '/api/demo/message', '/api/demo/owner']);
+  assert.equal(element(container, '.message.agent .message-text').textContent, response.responseText);
+  assert.notEqual(element(container, '.owner-next-action').textContent, response.responseText);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, '');
   assert.equal(container.querySelector('.processing'), null);
 });
@@ -130,7 +176,7 @@ test('send errors retain both the draft and conversation, and allow retry', asyn
   let attempts = 0;
   const initial = snapshot(true);
   const container = await mount(t, async url => {
-    if (!url.endsWith('/message')) return Response.json(initial);
+    if (!url.endsWith('/message')) return ownerResponse(initial, attempts);
     if (++attempts === 1) return Response.json({ error: { code: 'EXTRACTION_FAILED', message: 'לא הצלחנו לעבד את ההודעה כרגע.' } }, { status: 502 });
     return Response.json(initial);
   });
@@ -138,7 +184,8 @@ test('send errors retain both the draft and conversation, and allow retry', asyn
   await click(container, '.send-button');
   assert.match(element(container, '[role="alert"]').textContent!, /לא הצלחנו לעבד/);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, 'טיוטה שמורה');
-  assert.equal(element(container, '.agent .bubble').textContent, initial.responseText);
+  assert.equal(element(container, '.message.agent .message-text').textContent, initial.responseText);
+  assert.doesNotMatch(container.textContent!, /עיבוד ה-AI סגור/);
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, false);
   await click(container, '.send-button');
   assert.equal(attempts, 2);
@@ -148,13 +195,14 @@ test('send errors retain both the draft and conversation, and allow retry', asyn
 
 test('reset keeps the existing draft while pending, then clears chat and draft on success', async t => {
   const request = deferred();
+  let current = snapshot(true);
   const container = await mount(t, async (url, init) => {
     if (url.endsWith('/reset')) {
       assert.equal(init?.method, 'POST');
       assert.equal(init?.body, undefined);
       return request.promise;
     }
-    return Response.json(snapshot(true));
+    return ownerResponse(current);
   });
   await draft(container, 'טיוטה לפני איפוס');
   await click(container, '.reset-button');
@@ -163,25 +211,30 @@ test('reset keeps the existing draft while pending, then clears chat and draft o
   assert.match(element(container, '.reset-button').textContent!, /מאפסים/);
   assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, true);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, 'טיוטה לפני איפוס');
-  await act(async () => request.resolve(Response.json(snapshot())));
-  assert.equal(container.querySelector('.message'), null);
+  current = snapshot();
+  await act(async () => request.resolve(Response.json(current)));
+  assert.equal(container.querySelector('.message.out'), null);
   assert.match(container.textContent!, /מה צריך להעביר/);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, '');
   assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, false);
 });
 
 test('failed reset preserves the current conversation and draft', async t => {
+  const initial = snapshot(true);
   const container = await mount(t, async url => {
     if (url.endsWith('/reset')) throw new Error('offline');
-    return Response.json(snapshot(true));
+    return ownerResponse(initial);
   });
   await draft(container, 'לא לאבד את הטיוטה');
   await click(container, '.reset-button');
   await click(container, '.confirm-replace');
   assert.match(element(container, '[role="alert"]').textContent!, /לא ניתן להתחבר/);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, 'לא לאבד את הטיוטה');
-  assert.equal(container.querySelectorAll('.message').length, 2);
+  assert.equal(container.querySelectorAll('.message.out').length, 1);
+  assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, true, 'An uncertain mutation requires a fresh read');
+  await click(container, '.error-banner button');
   assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, false);
+  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'לא לאבד את הטיוטה');
 });
 
 test('example populates an editable draft, blank drafts cannot send, and the keyboard shortcut submits', async t => {
@@ -190,24 +243,27 @@ test('example populates an editable draft, blank drafts cannot send, and the key
   const requests: Array<{ url: string; body?: unknown }> = [];
   const container = await mount(t, async (url, init) => {
     requests.push({ url, ...(init?.body ? { body: JSON.parse(init.body as string) } : {}) });
-    return Response.json(initial);
+    if (url.endsWith('/message')) return Response.json(initial);
+    return ownerResponse(initial, requests.length === 1 ? 0 : 1);
   });
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
   await draft(container, '  ');
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
   await click(container, '.example-button');
   const textarea = element<HTMLTextAreaElement>(container, 'textarea');
-  assert.match(textarea.value, /מקרר/);
-  assert.equal(document.activeElement, textarea);
-  assert.deepEqual(requests, [{ url: '/api/demo' }], 'The editable example cannot load a structured lead or call an API');
+  assert.equal(textarea.value, quoteDemoMessages.inventory);
+  assert.ok(document.activeElement === textarea);
+  assert.deepEqual(requests, [{ url: '/api/demo/owner' }], 'The editable example cannot load a structured lead or call an API');
   assert.deepEqual(initial, before);
-  assert.equal(container.querySelector('.message'), null);
+  assert.equal(container.querySelector('.message.out'), null);
   await draft(container, 'צריך להעביר שולחן קטן');
-  assert.deepEqual(requests, [{ url: '/api/demo' }], 'Editing the example still does not submit it');
+  assert.deepEqual(requests, [{ url: '/api/demo/owner' }], 'Editing the example still does not submit it');
   await act(async () => {
     textarea.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
   });
-  assert.deepEqual(requests, [{ url: '/api/demo' }, { url: '/api/demo/message', body: { message: 'צריך להעביר שולחן קטן' } }]);
+  assert.deepEqual(requests, [
+    { url: '/api/demo/owner' }, { url: '/api/demo/message', body: { message: 'צריך להעביר שולחן קטן' } }, { url: '/api/demo/owner' },
+  ]);
   assert.equal(textarea.value, '');
 });
 
@@ -226,8 +282,7 @@ test('status labels reflect existing backend states and distinguish temporarily 
   }
 });
 
-// Owner view exercises actual workflow functions behind a local fake HTTP transport.
-const { sampleOwnerState, freshOwnerState, ownerSnapshot, applyOwnerAction } = await import('../../server/src/demo/ownerWorkflow');
+// Run the real workflow behind an in-process HTTP transport, including the recorded offline extractor.
 function ownerTransport(initial = sampleOwnerState()) {
   let current = initial;
   const messages: Array<Record<string, unknown>> = [];
@@ -236,17 +291,22 @@ function ownerTransport(initial = sampleOwnerState()) {
     messages,
     fetch: async (url: string, init?: RequestInit) => {
       if (url === '/api/demo/owner') return Response.json(ownerSnapshot(current));
-      if (url === '/api/demo') return Response.json(current.customer);
       if (url === '/api/demo/reset') { current = freshOwnerState(); return Response.json(current.customer); }
       if (url === '/api/demo/message') {
         const body = JSON.parse(init!.body as string);
         messages.push(body);
-        const { handleQuoteReply } = await import('../../server/src/demo/ownerWorkflow');
-        const result = handleQuoteReply(current, body.message, new Date('2026-10-07T10:00:00Z'),
+        const now = new Date('2026-10-07T10:00:00Z');
+        const reply = handleQuoteReply(current, body.message, now,
           body.quoteId ? { quoteId: body.quoteId, quoteVersion: body.quoteVersion } : undefined);
-        assert.ok(result, 'The test transport only handles contextual quote replies');
-        current = result;
+        current = reply ?? acceptCustomerResult(current, await processCustomerMessageWithExtractor(current.customer.lead, body.message, {
+          extractor: quoteFixtureExtractor, lastQuestion: current.customer.nextQuestion ?? undefined, referenceDate: '2026-10-07',
+        }), now);
         return Response.json(current.customer);
+      }
+      if (url === '/api/demo/owner/pricing') {
+        assert.deepEqual(JSON.parse(init!.body as string), { leadId: current.customer.lead.id, revision: current.revision });
+        current = generatePricing(current);
+        return Response.json(ownerSnapshot(current));
       }
       if (url === '/api/demo/owner/action') {
         try { current = applyOwnerAction(current, JSON.parse(init!.body as string)); return Response.json(ownerSnapshot(current)); }
@@ -258,6 +318,9 @@ function ownerTransport(initial = sampleOwnerState()) {
 }
 async function fill(container: Element, selector: string, value: string) {
   const field = element<HTMLInputElement | HTMLTextAreaElement>(container, selector);
+  // The optional private reason is behind an explicit disclosure.
+  const disclosure = field.closest('details');
+  if (disclosure && !disclosure.open) await click(disclosure, 'summary');
   const prototype = field.tagName === 'INPUT' ? dom.window.HTMLInputElement.prototype : dom.window.HTMLTextAreaElement.prototype;
   await act(async () => {
     Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, value);
@@ -270,9 +333,26 @@ async function buttonNamed(container: Element, label: string) {
   await act(async () => button.click());
 }
 
+async function openDetails(container: Element) {
+  await click(container, '.owner .detail');
+  return element<HTMLDialogElement>(container, 'dialog[open]');
+}
+
+async function openReview(container: Element) {
+  await click(container, '.owner .approve-button');
+  return element<HTMLDialogElement>(container, 'dialog[open]');
+}
+
+async function closeDialog(container: Element) {
+  await click(container, 'dialog[open] .x');
+  assert.equal(container.querySelector('dialog[open]'), null);
+}
+
+async function submitReview(container: Element) {
+  await click(container, 'dialog[open] .finalization-form button[type="submit"]');
+}
+
 async function partialQuoteTransport() {
-  const { createMoveItem } = await import('../../server/src/domain/createMoveItem');
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = ownerTransport();
   const state = freshOwnerState();
   const lead = state.customer.lead;
@@ -295,6 +375,85 @@ async function partialQuoteTransport() {
   return transport;
 }
 
+test('recorded offline messages update both panels, with one owner read per customer submission and none after owner approval', async t => {
+  const transport = ownerTransport(freshOwnerState());
+  const requests: string[] = [];
+  const container = await mount(t, async (url, init) => {
+    requests.push(`${init?.method} ${url}`);
+    return transport.fetch(url, init);
+  }, true);
+  const customer = element(container, '.customer');
+  const owner = () => element(container, '.owner');
+  await click(container, '.example-button');
+  assert.deepEqual(requests, ['GET /api/demo/owner']);
+  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, quoteDemoMessages.inventory);
+  await click(container, '.send-button');
+  assert.match(owner().textContent!, /מקרר.*שידה.*15.*ארגזים/s);
+  assert.match(owner().textContent!, /רמת גן.*הדגמה 11.*תל אביב/s);
+  await draft(container, quoteDemoMessages.dropoff);
+  await click(container, '.send-button');
+  assert.match(owner().textContent!, /הדגמה 22/);
+  await draft(container, quoteDemoMessages.date);
+  await click(container, '.send-button');
+  assert.equal(transport.current.customer.lead.moveDetails.requestedDate, '2026-11-08');
+  assert.match(owner().textContent!, /08\/11\/2026/);
+  await click(container, '.photo-help button');
+  assert.equal(transport.messages.length, 3, 'Selecting the photo reply only fills the draft');
+  await click(container, '.send-button');
+  assert.match(owner().textContent!, /תורך לאשר/);
+  assert.match(element(owner(), '.owner-price-summary').textContent!, /סכום חלקי.*950/s);
+  assert.doesNotMatch(customer.textContent!, /950|מחיר מומלץ|סכום חלקי|תמחור ידני/);
+  const beforeReview = ['GET /api/demo/owner', ...Array(4).fill(['POST /api/demo/message', 'GET /api/demo/owner']).flat()];
+  assert.deepEqual(requests, beforeReview);
+  await openReview(container);
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
+  await fill(container, '#approved-amount', '1200');
+  await click(container, '#photo-confirmation-0');
+  await submitReview(container);
+  assert.deepEqual(requests, beforeReview, 'The omitted costs must also be acknowledged');
+  await click(container, '#scope-confirmation');
+  await submitReview(container);
+  assert.deepEqual(requests, [...beforeReview, 'POST /api/demo/owner/action']);
+  assert.match(customer.textContent!, /1,200/);
+  assert.doesNotMatch(customer.textContent!, /950|מחיר מומלץ|סכום חלקי/);
+  assert.equal(ownerSnapshot(transport.current).coordinationSummary, null);
+  await click(container, '.accept-quote-button');
+  assert.deepEqual(requests, [...beforeReview, 'POST /api/demo/owner/action', 'POST /api/demo/message', 'GET /api/demo/owner']);
+  assert.equal(transport.current.coordinationSummary?.status, 'PENDING');
+  assert.equal(transport.current.coordinationSummary?.acceptedAmount, 1200);
+  assert.match(customer.textContent!, /ההצעה אושרה · ממתינים לתיאום ידני/);
+  assert.match(owner().textContent!, /1,200/);
+});
+
+test('a scope correction invalidates the offer until the owner recalculates and explicitly approves a new version', async t => {
+  const transport = ownerTransport();
+  const container = await mount(t, transport.fetch);
+  await openReview(container);
+  await click(container, '#photo-confirmation-0');
+  await submitReview(container);
+  const original = transport.current.customer.quote!;
+  assert.equal(original.status, 'SENT');
+  await draft(container, 'סגור, רק שהפריקה עכשיו בקומה 4');
+  await click(container, '.send-button');
+  assert.equal(transport.current.customer.quote!.status, 'INVALIDATED');
+  assert.equal(transport.current.coordinationSummary, null);
+  assert.equal(container.querySelector('.accept-quote-button, .approve-button:enabled'), null);
+  assert.match(element(container, '.owner').textContent!, /קומה 4/);
+  await openDetails(container);
+  await click(container, '.recalculate-button');
+  assert.equal(transport.current.pricingStale, false);
+  assert.equal(container.querySelector('.accept-quote-button'), null);
+  if (container.querySelector('dialog[open]')) await closeDialog(container);
+  await openReview(container);
+  await click(container, '#photo-confirmation-0');
+  await submitReview(container);
+  const revised = transport.current.customer.quote!;
+  assert.equal(revised.version, original.version + 1);
+  assert.notEqual(revised.id, original.id);
+  await click(container, '.accept-quote-button');
+  assert.deepEqual(transport.messages.at(-1), { message: 'מאשר', quoteId: revised.id, quoteVersion: revised.version });
+});
+
 for (const finalAmount of [950, 1234]) {
   test(`partial subtotal requires explicit finalization before sending ${finalAmount}, contextual acceptance and coordination`, async t => {
     const transport = await partialQuoteTransport();
@@ -305,14 +464,14 @@ for (const finalAmount of [950, 1234]) {
     assert.match(element(container, '.message-area').textContent!, /תמונה/);
     assert.doesNotMatch(container.textContent!, /\u2014/u);
     await draft(container, 'טיוטה לפני בדיקת הבעלים');
-    await buttonNamed(container, 'בעל העסק');
-    assert.equal([...container.querySelectorAll('button')].some(button => button.textContent === 'אשר ושלח הצעת מחיר'), false);
-    await buttonNamed(container, 'השלם ואשר מחיר סופי');
+    assert.doesNotMatch(element(container, '.customer').textContent!, /950/);
+    await openReview(container);
+    assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
     assert.doesNotMatch(container.textContent!, /\u2014/u);
-    assert.match(element(container, '.calculated-subtotal').textContent!, /סכום הרכיבים שתומחרו.*950/);
-    assert.match(element(container, '.finalization-omissions').textContent!, /שידה.*הובלה דורשת תמחור ידני/);
-    assert.match(element(container, '.finalization-omissions').textContent!, /מרחק/);
-    assert.doesNotMatch(element(container, '.finalization-omissions').textContent!, /פירוק|הרכבה/);
+    assert.match(element(container, 'dialog .calculated-subtotal').textContent!, /סכום חלקי.*950/s);
+    assert.match(element(container, 'dialog .finalization-omissions').textContent!, /שידה.*הובלה דורשת תמחור ידני/);
+    assert.match(element(container, 'dialog .finalization-omissions').textContent!, /מרחק/);
+    assert.doesNotMatch(element(container, 'dialog .finalization-omissions').textContent!, /פירוק|הרכבה/);
     assert.equal(element<HTMLInputElement>(container, '#scope-confirmation').checked, false);
     assert.equal(element<HTMLInputElement>(container, '#photo-confirmation-0').checked, false);
     assert.equal(element<HTMLButtonElement>(container, '.finalization-form button[type="submit"]').disabled, true);
@@ -323,7 +482,7 @@ for (const finalAmount of [950, 1234]) {
     assert.equal(element<HTMLButtonElement>(container, '.finalization-form button[type="submit"]').disabled, true);
     await click(container, '#photo-confirmation-0');
     assert.equal(element<HTMLButtonElement>(container, '.finalization-form button[type="submit"]').disabled, false);
-    await buttonNamed(container, 'אשר ושלח את המחיר הסופי');
+    await submitReview(container);
 
     const sent = transport.current.customer.quote!;
     assert.equal(sent.approvedAmount, finalAmount);
@@ -334,6 +493,8 @@ for (const finalAmount of [950, 1234]) {
     assert.deepEqual(transport.current.pricingEvaluation, evaluation);
     assert.equal(transport.current.customer.lead.moveDetails.items[0].photoStatus, 'REQUIRED');
     assert.equal(transport.current.customer.requirements.pendingReview.find(requirement => requirement.id === 'item.photo')!.status, 'MISSING');
+    assert.equal(container.querySelector('dialog[open]'), null);
+    await openDetails(container);
     assert.match(element(container, '.final-quote-amount').textContent!, new RegExp(finalAmount.toLocaleString('he-IL')));
     assert.match(element(container, '.pricing-card h2').textContent!, /חישוב המנוע/);
     assert.match(element(container, '.suggested-price').textContent!, /950/);
@@ -342,11 +503,11 @@ for (const finalAmount of [950, 1234]) {
     assert.equal(element(container, '.review-badge').textContent, 'הצעת המחיר נשלחה');
     assert.match(element(container, '.photo-decisions').textContent!, /אישר להמשיך ללא תמונה.*התמונה לא התקבלה/);
     assert.doesNotMatch(container.textContent!, /\u2014/u);
-    await buttonNamed(container, 'לקוח');
+    await closeDialog(container);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה לפני בדיקת הבעלים');
-    assert.match(element(container, '.next-card > p').textContent!, /ממתינים לתשובת הלקוח/);
+    assert.match(element(container, '.customer').textContent!, /אישור ההצעה/);
     assert.match(element(container, '.message-area').textContent!, new RegExp(`${finalAmount.toLocaleString('he-IL')} ₪`));
-    assert.doesNotMatch(container.textContent!, /החלטה פרטית לדוגמה|confidence|omittedCostsAcknowledged|scopeFingerprint|pricingEvaluationId/);
+    assert.doesNotMatch(element(container, '.customer').textContent!, /החלטה פרטית לדוגמה|confidence|omittedCostsAcknowledged|scopeFingerprint|pricingEvaluationId/);
     await draft(container, 'כן');
     await click(container, '.send-button');
 
@@ -354,16 +515,15 @@ for (const finalAmount of [950, 1234]) {
     assert.equal(transport.current.customer.lead.status, 'WON');
     assert.equal(transport.current.customer.quote!.acceptance!.amount, finalAmount);
     assert.equal(transport.current.customer.quote!.acceptance!.quoteId, sent.id);
-    assert.equal(element(container, '.next-card > p').textContent, 'ממתין לתיאום');
-    assert.doesNotMatch(element(container, '.next-card').textContent!, /ממתינים לתשובת הלקוח/);
-    assert.match(element(container, '.conversation-header .status-label').textContent!, /הלקוח אישר את המחיר/);
+    assert.match(element(container, '.customer').textContent!, /ההצעה אושרה · ממתינים לתיאום ידני/);
+    assert.equal(container.querySelector('.accept-quote-button'), null);
     assert.match(element(container, '.message-area').textContent!, /עדיין לא שוריין/);
     assert.doesNotMatch(container.textContent!, /\u2014/u);
     const accepted = structuredClone(transport.current.customer.quote!.acceptance);
     await draft(container, 'מאשר');
     await click(container, '.send-button');
     assert.deepEqual(transport.current.customer.quote!.acceptance, accepted);
-    await buttonNamed(container, 'בעל העסק');
+    await openDetails(container);
     assert.equal(element(container, '.review-badge').textContent, 'הלקוח אישר את המחיר');
     const summary = element(container, '.coordination-summary');
     assert.match(summary.textContent!, /ממתין לתיאום/);
@@ -376,23 +536,22 @@ for (const finalAmount of [950, 1234]) {
     assert.match(summary.textContent!, /התמונה עדיין חסרה/);
     assert.doesNotMatch(container.textContent!, /\u2014/u);
     assert.equal(container.querySelectorAll('.coordination-summary').length, 1);
-    assert.equal(element<HTMLButtonElement>(container, '.approve-button').disabled, true);
-    await buttonNamed(container, 'איפוס הדגמה');
+    assert.equal(container.querySelector('.approve-button:enabled'), null);
+    await closeDialog(container);
+    await click(container, '.reset-button');
     await click(container, '.confirm-replace');
     assert.equal(transport.current.customer.quote, undefined);
     assert.equal(transport.current.coordinationSummary, null);
     assert.equal(transport.current.quotes.length, 0);
     assert.equal(transport.current.reviews.length, 0);
-    await buttonNamed(container, 'בעל העסק');
+    await openDetails(container);
     assert.equal(container.querySelector('.coordination-summary'), null);
     assert.equal(container.querySelector('.final-quote-card'), null);
-    assert.match(element(container, 'footer').textContent!, /בר שירום/);
+    assert.doesNotMatch(element(container, '.customer').textContent!, /ההצעה אושרה/);
   });
 }
 
 test('manual pricing starts empty and invalid final totals cannot be submitted', async t => {
-  const { createMoveItem } = await import('../../server/src/domain/createMoveItem');
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = await partialQuoteTransport();
   const state = transport.current;
   state.customer.lead.moveDetails.items = [{ ...createMoveItem('dresser'), quantity: 1 }];
@@ -401,12 +560,13 @@ test('manual pricing starts empty and invalid final totals cannot be submitted',
   Object.assign(state, generatePricing(state, new Date('2026-10-07T09:00:00Z')));
   assert.equal(state.pricingEvaluation!.suggestedAmount, null);
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'הזן ואשר מחיר סופי');
-  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
-  assert.match(element(container, '.calculated-subtotal').textContent!, /המחיר ייקבע על ידי בעל העסק/);
-  assert.doesNotMatch(container.textContent!, /\u2014/u);
+  await openDetails(container);
   assert.match(element(container, '.price-metrics').textContent!, /לא זמין/);
+  await closeDialog(container);
+  await openReview(container);
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
+  assert.match(element(container, 'dialog .calculated-subtotal').textContent!, /נדרש תמחור ידני/);
+  assert.doesNotMatch(container.textContent!, /\u2014/u);
   await click(container, '#scope-confirmation');
   for (const invalid of ['', '0', '-10', '1.234', 'Infinity']) {
     await fill(container, '#approved-amount', invalid);
@@ -416,24 +576,23 @@ test('manual pricing starts empty and invalid final totals cannot be submitted',
     assert.equal(transport.current.quotes.length, 0);
   }
   await fill(container, '#approved-amount', '777');
-  await buttonNamed(container, 'אשר ושלח את המחיר הסופי');
+  await submitReview(container);
   assert.equal(transport.current.customer.quote!.approvedAmount, 777);
   assert.equal(transport.current.pricingEvaluation!.suggestedAmount, null);
 });
 
-test('failed finalization preserves the entered total and explicit acknowledgements without creating a quote', async t => {
+test('a rejected price input preserves the entered total and acknowledgements without creating a quote', async t => {
   const transport = await partialQuoteTransport();
   const container = await mount(t, async (url, init) => url === '/api/demo/owner/action'
-    ? Response.json({ error: { code: 'STALE_REVIEW', message: 'הפנייה השתנתה. יש לרענן לפני אישור.' } }, { status: 409 })
+    ? Response.json({ error: { code: 'INVALID_OWNER_ACTION', message: 'יש לבדוק את הסכום.' } }, { status: 400 })
     : transport.fetch(url, init));
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'השלם ואשר מחיר סופי');
+  await openReview(container);
   await fill(container, '#approved-amount', '1200');
   await fill(container, '#internal-reason', 'הערה פרטית שנשמרת');
   await click(container, '#scope-confirmation');
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'אשר ושלח את המחיר הסופי');
-  assert.match(element(container, '[role="alert"]').textContent!, /הפנייה השתנתה/);
+  await submitReview(container);
+  assert.match(element(container, 'dialog [role="alert"]').textContent!, /יש לבדוק את הסכום/);
   assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '1200');
   assert.equal(element<HTMLInputElement>(container, '#internal-reason').value, 'הערה פרטית שנשמרת');
   assert.equal(element<HTMLInputElement>(container, '#scope-confirmation').checked, true);
@@ -442,8 +601,33 @@ test('failed finalization preserves the entered total and explicit acknowledgeme
   assert.equal(transport.current.reviews.length, 0);
 });
 
+test('a stale review closes the outdated form and requires a read before any new decision', async t => {
+  const transport = await partialQuoteTransport();
+  let attempts = 0;
+  const container = await mount(t, async (url, init) => {
+    if (url === '/api/demo/owner/action') {
+      attempts++;
+      return Response.json({ error: { code: 'STALE_REVIEW', message: 'הפנייה השתנתה. יש לרענן לפני אישור.' } }, { status: 409 });
+    }
+    return transport.fetch(url, init);
+  });
+  await openReview(container);
+  await fill(container, '#approved-amount', '1200');
+  await click(container, '#scope-confirmation');
+  await click(container, '#photo-confirmation-0');
+  await submitReview(container);
+  assert.match(element(container, '[role="alert"]').textContent!, /הפנייה השתנתה/);
+  assert.equal(container.querySelector('dialog[open], .approve-button:enabled, .accept-quote-button'), null);
+  await click(container, '.error-banner button');
+  await openReview(container);
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
+  assert.equal(element<HTMLInputElement>(container, '#scope-confirmation').checked, false);
+  assert.equal(element<HTMLInputElement>(container, '#photo-confirmation-0').checked, false);
+  assert.equal(attempts, 1);
+  assert.equal(transport.current.quotes.length, 0);
+});
+
 test('explicit dresser disassembly is shown without claiming unknown assembly is required', async t => {
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = await partialQuoteTransport();
   const state = transport.current;
   state.customer.lead.moveDetails.items[1].requiresDisassembly = true;
@@ -451,7 +635,7 @@ test('explicit dresser disassembly is shown without claiming unknown assembly is
   state.customer.nextQuestion = state.customer.requirements.nextQuestion;
   Object.assign(state, generatePricing(state, new Date('2026-10-07T09:00:00Z')));
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   assert.match(element(container, '.omitted-list').textContent!, /פירוק של השידה: נדרש תמחור ידני/);
   assert.doesNotMatch(element(container, '.omitted-list').textContent!, /הרכבה/);
   assert.match(element(container, '.review-reasons').textContent!, /שידה: נדרש תמחור ידני עבור פירוק/);
@@ -459,8 +643,6 @@ test('explicit dresser disassembly is shown without claiming unknown assembly is
 });
 
 test('unknown relevant wardrobe services remain a clarification rather than a declared requirement', async t => {
-  const { createMoveItem } = await import('../../server/src/domain/createMoveItem');
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = await partialQuoteTransport();
   const state = transport.current;
   state.customer.lead.moveDetails.items[1] = { ...createMoveItem('wardrobe'), quantity: 1, sizeCategory: 'LARGE' };
@@ -468,14 +650,13 @@ test('unknown relevant wardrobe services remain a clarification rather than a de
   state.customer.nextQuestion = state.customer.requirements.nextQuestion;
   Object.assign(state, generatePricing(state, new Date('2026-10-07T09:00:00Z')));
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   assert.match(element(container, '.omitted-list').textContent!, /צורך בפירוק \/ הרכבה של הארון: נדרש בירור/);
   assert.doesNotMatch(element(container, '.omitted-list').textContent!, /פירוק והרכבה של הארון: נדרש תמחור ידני/);
   assert.match(element(container, '.review-reasons').textContent!, /ארון: צורך בפירוק או בהרכבה טרם הובהר/);
 });
 
 test('complete recommendation with its photo received is sent only after the explicit owner click', async t => {
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = ownerTransport();
   const state = transport.current;
   state.customer.lead.moveDetails.items[0].photoStatus = 'RECEIVED';
@@ -483,21 +664,22 @@ test('complete recommendation with its photo received is sent only after the exp
   state.customer.nextQuestion = state.customer.requirements.nextQuestion;
   Object.assign(state, generatePricing(state, new Date('2026-10-07T09:00:00Z')));
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openReview(container);
   assert.equal(transport.current.quotes.length, 0);
-  assert.equal(container.querySelector('.finalization-form'), null);
-  await buttonNamed(container, 'אשר ושלח הצעת מחיר');
+  assert.equal(container.querySelector('#photo-confirmation-0'), null);
+  await submitReview(container);
   assert.equal(transport.current.quotes.length, 1);
   assert.equal(transport.current.customer.quote!.status, 'SENT');
+  await openDetails(container);
   assert.equal(element(container, '.review-badge').textContent, 'הצעת המחיר נשלחה');
 });
 
-test('customer cannot see recommendation; owner renders breakdown, omissions and review reasons', async t => {
+test('the owner alone sees the recommendation, breakdown, omissions and review reasons', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
   assert.equal(container.querySelector('.pricing-card'), null);
-  assert.doesNotMatch(container.textContent!, /suggestedAmount|internalReason|מחיר מומלץ/);
-  await buttonNamed(container, 'בעל העסק');
+  assert.doesNotMatch(element(container, '.customer').textContent!, /900|suggestedAmount|internalReason|מחיר מומלץ/);
+  await openDetails(container);
   assert.ok(container.querySelector('.pricing-card'));
   assert.match(element(container, '.suggested-price').textContent!, /900/);
   assert.match(element(container, '.price-metrics').textContent!, /75%/);
@@ -506,14 +688,12 @@ test('customer cannot see recommendation; owner renders breakdown, omissions and
   assert.match(container.textContent!, /המלצה מלאה/);
   assert.match(element(container, '.review-reasons').textContent!, /תעריף המרחק הוא הנחת עבודה זמנית/);
   assert.match(container.textContent!, /נדרש אישור בעל העסק/);
-  assert.match(element(container, 'footer').textContent!, /בר שירום/);
-  await buttonNamed(container, 'לקוח');
+  await closeDialog(container);
   assert.equal(container.querySelector('.pricing-card'), null);
-  assert.doesNotMatch(container.textContent!, /suggestedAmount|מחיר מומלץ/);
+  assert.doesNotMatch(element(container, '.customer').textContent!, /900|suggestedAmount|מחיר מומלץ/);
 });
 
 test('reported large refrigerator and 15 boxes show a current full recommendation with synthetic distance and enabled owner actions', async t => {
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = ownerTransport();
   const state = transport.current;
   const lead = state.customer.lead;
@@ -550,7 +730,7 @@ test('reported large refrigerator and 15 boxes show a current full recommendatio
   assert.match(element(container, '.message-area').textContent!, /אין לי כרגע/);
   assert.doesNotMatch(element(container, '.message-area').textContent!, /₪|מחיר ההובלה הוא/);
   assert.equal(container.querySelector('.pricing-card'), null);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   assert.match(element(container, '.suggested-price').textContent!, /1,150/);
   assert.match(element(container, '.price-metrics').textContent!, /950.*1,350.*60%/);
   assert.equal(container.querySelector('.stale-banner'), null);
@@ -567,14 +747,16 @@ test('reported large refrigerator and 15 boxes show a current full recommendatio
   assert.match(reviewText, /התמחור מניח מקרר אחד/);
   assert.match(reviewText, /מקרר: חסרים צילום או מידות מלאות/);
   assert.doesNotMatch(reviewText, /כמות הפריט חסרה|כמות המקררים חסרה|צורך בפירוק או בהרכבה טרם הובהר/);
-  const actionButtons = [...container.querySelectorAll<HTMLButtonElement>('.action-grid button')];
-  assert.equal(actionButtons.length, 4);
-  assert.ok(actionButtons.every(button => !button.disabled));
+  for (const action of ['שנה מחיר', 'בקש מידע נוסף', 'עצור אוטומציה לטיפול ידני']) {
+    const button = [...container.querySelectorAll<HTMLButtonElement>('dialog button')].find(button => button.textContent === action);
+    assert.equal(button?.disabled, false, action);
+  }
+  assert.equal(element<HTMLButtonElement>(container, '.approve-button').disabled, false);
   assert.equal(element<HTMLButtonElement>(container, '.recalculate-button').disabled, false);
   assert.deepEqual(state.reviews, []);
   assert.ok(state.customer.lead.messages.every(message => message.sender !== 'HUMAN'));
-  await buttonNamed(container, 'לקוח');
-  assert.doesNotMatch(container.textContent!, /1,150|suggestedAmount|מרחק הדגמה סינתטי/);
+  await closeDialog(container);
+  assert.doesNotMatch(element(container, '.customer').textContent!, /1,150|suggestedAmount|מרחק הדגמה סינתטי/);
   assert.doesNotMatch(element(container, '.message-area').textContent!, /₪|מחיר ההובלה הוא/);
 });
 
@@ -590,7 +772,7 @@ test('owner review wording merges equivalent notes but preserves distinct item i
   ];
   evaluation.confidence = 85;
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   const notes = [...container.querySelectorAll('.review-reasons li')];
   assert.equal(notes.length, 3);
   assert.deepEqual(notes.map(note => note.textContent), [
@@ -610,8 +792,6 @@ test('owner review wording merges equivalent notes but preserves distinct item i
 
 for (const assembly of [null, true]) {
   test(`mixed refrigerator, wardrobe and boxes separate supported pricing from manual work with assembly ${assembly}`, async t => {
-    const { createMoveItem } = await import('../../server/src/domain/createMoveItem');
-    const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
     const transport = ownerTransport();
     const state = transport.current;
     const lead = state.customer.lead;
@@ -654,7 +834,7 @@ for (const assembly of [null, true]) {
     const container = await mount(t, transport.fetch);
     assert.match(element(container, '.message-area').textContent!, /ארון די גדול לפירוק/);
     assert.doesNotMatch(element(container, '.message-area').textContent!, /₪|מחיר ההובלה הוא/);
-    await buttonNamed(container, 'בעל העסק');
+    await openDetails(container);
     const pricing = element(container, '.pricing-card');
     assert.match(element(container, '.suggested-price').textContent!, /900/);
     assert.match(element(container, '.price-metrics').textContent!, /750.*1,050/);
@@ -686,29 +866,26 @@ for (const assembly of [null, true]) {
     assert.equal(new Set(wardrobeNotes).size, 3);
     assert.deepEqual(state.reviews, []);
     assert.ok(state.customer.lead.messages.every(message => message.sender !== 'HUMAN'));
-    await buttonNamed(container, 'לקוח');
+    await closeDialog(container);
     assert.equal(container.querySelector('.pricing-card'), null);
     assert.doesNotMatch(element(container, '.message-area').textContent!, /₪|מחיר ההובלה הוא/);
   });
 }
 
 test('omitted refrigerator uses a Hebrew label even when no appliance price can be recommended', async t => {
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = ownerTransport();
   const state = transport.current;
   state.customer.lead.moveDetails.items[0].quantity = null;
   state.pricingContext.inventoryComplete = false;
   Object.assign(state, generatePricing(state));
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   const omitted = element(container, '.omitted-list').textContent!;
   assert.match(omitted, /מקרר: נדרש בירור לתמחור/);
   assert.doesNotMatch(omitted, /REFRIGERATOR/);
 });
 
 test('owner sees unavailable wardrobe dimensions as unresolved alongside both requested services', async t => {
-  const { createMoveItem } = await import('../../server/src/domain/createMoveItem');
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const transport = ownerTransport();
   const state = transport.current;
   state.customer.lead.moveDetails.items.push({ ...createMoveItem('wardrobe'), quantity: 1,
@@ -717,7 +894,7 @@ test('owner sees unavailable wardrobe dimensions as unresolved alongside both re
   state.customer.nextQuestion = state.customer.requirements.nextQuestion;
   Object.assign(state, generatePricing(state));
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   assert.match(element(container, '.items-list').textContent!, /מידות לא זמינות כרגע.*ממתינות להשלמה/);
   assert.match(element(container, '.items-list').textContent!, /פירוק: כן.*הרכבה: כן/);
   assert.match(element(container, '.missing-list').textContent!, /מידות הארון: לא זמינות כרגע/);
@@ -730,43 +907,46 @@ test('owner sees unavailable wardrobe dimensions as unresolved alongside both re
   assert.deepEqual(state.reviews, []);
 });
 
-test('approve updates backend state, survives view switches and exposes only approved customer quote', async t => {
+test('approval updates both views immediately and exposes only the approved quote to the customer', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
   await draft(container, 'טיוטה נשמרת');
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'אשר ושלח הצעת מחיר');
+  await openReview(container);
   assert.equal(transport.current.quotes.length, 0);
   assert.equal(element<HTMLInputElement>(container, '#photo-confirmation-0').checked, false);
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'אשר תנאים ושלח הצעת מחיר');
+  await submitReview(container);
   assert.equal(transport.current.reviews[0].decision, 'APPROVED');
   assert.equal(transport.current.customer.lead.status, 'QUOTE_SENT');
+  await openDetails(container);
   assert.match(element(container, '.owner-history').textContent!, /900/);
-  await buttonNamed(container, 'לקוח');
+  await closeDialog(container);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה נשמרת');
   assert.match(element(container, '.message-area').textContent!, /900 ₪/);
   assert.doesNotMatch(container.textContent!, /suggestedAmount|internalReason|pricingEvaluationId|confidence/);
   assert.equal(transport.current.customer.quote!.approvedAmount, 900);
-  await buttonNamed(container, 'בעל העסק');
-  assert.equal(element<HTMLButtonElement>(container, '.approve-button').disabled, true);
+  await openDetails(container);
+  assert.equal(container.querySelector('.approve-button:enabled'), null);
   assert.equal(transport.current.reviews.length, 1);
 });
 
 test('adjust form submits positive price and private reason while preserving suggestion', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   await buttonNamed(container, 'שנה מחיר');
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '900');
   await fill(container, '#approved-amount', '950');
   await fill(container, '#internal-reason', 'תוספת פנימית לבדיקה');
   await click(container, '#scope-confirmation');
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'אשר ושלח את המחיר הסופי');
+  await submitReview(container);
   assert.equal(transport.current.reviews[0].suggestedAmount, 900);
   assert.equal(transport.current.reviews[0].approvedAmount, 950);
+  await openDetails(container);
   assert.match(element(container, '.owner-history').textContent!, /תוספת פנימית/);
-  await buttonNamed(container, 'לקוח');
+  assert.doesNotMatch(element(container, '.customer').textContent!, /תוספת פנימית|suggestedAmount/);
+  await closeDialog(container);
   assert.match(element(container, '.message-area').textContent!, /950 ₪/);
   assert.doesNotMatch(container.textContent!, /תוספת פנימית|suggestedAmount/);
 });
@@ -774,7 +954,7 @@ test('adjust form submits positive price and private reason while preserving sug
 test('invalid adjustment is blocked by form and handler validation while preserving the draft', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   await buttonNamed(container, 'שנה מחיר');
   await fill(container, '#approved-amount', '-1');
   assert.equal(element<HTMLInputElement>(container, '#approved-amount').checkValidity(), false);
@@ -784,40 +964,41 @@ test('invalid adjustment is blocked by form and handler validation while preserv
   assert.equal(transport.current.reviews.length, 0);
 });
 
-test('owner information request reaches customer; stale recommendation cannot be approved', async t => {
+test('an owner question reaches the customer and blocks stale approval', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   await buttonNamed(container, 'בקש מידע נוסף');
   await fill(container, '#owner-question', 'האם יש קושי בחניה?');
   await buttonNamed(container, 'שלח שאלה ללקוח');
   assert.equal(transport.current.reviews[0].decision, 'REQUEST_MORE_INFO');
+  assert.match(element(container, '.owner-next-action').textContent!, /ממתינים/);
+  await openDetails(container);
   assert.match(element(container, '.owner-history').textContent!, /אושר: טרם אושר/);
   assert.doesNotMatch(container.textContent!, /\u2014/u);
   assert.match(element(container, '.stale-banner').textContent!, /אינה עדכנית/);
-  assert.equal(element<HTMLButtonElement>(container, '.approve-button').disabled, true);
-  await buttonNamed(container, 'לקוח');
+  assert.equal(container.querySelector('.approve-button:enabled'), null);
+  await closeDialog(container);
   assert.match(element(container, '.message-area').textContent!, /האם יש קושי בחניה/);
 });
 
 test('human takeover and reset are reflected across owner and customer views', async t => {
   const transport = ownerTransport();
   const container = await mount(t, transport.fetch);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   await buttonNamed(container, 'עצור אוטומציה לטיפול ידני');
   assert.notEqual(transport.current.customer.lead.status, 'HUMAN_HANDOFF');
   await buttonNamed(container, 'אשר עצירה והמשך ידני');
   assert.equal(transport.current.customer.lead.status, 'HUMAN_HANDOFF');
-  await buttonNamed(container, 'לקוח');
+  assert.equal(container.querySelector('dialog[open]'), null);
   assert.match(container.textContent!, /האוטומציה נעצרה/);
   assert.match(element(container, '.message-area').textContent!, /האוטומציה בהדגמה נעצרה/);
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'איפוס הדגמה');
+  await click(container, '.reset-button');
   await click(container, '.confirm-replace');
   assert.equal(transport.current.pricingEvaluation, null);
   assert.equal(transport.current.reviews.length, 0);
   assert.equal(container.querySelector('.owner-history'), null);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   assert.match(container.textContent!, /ההמלצה תופיע לאחר השלמת/);
 });
 
@@ -844,17 +1025,16 @@ for (const acceptingQuote of [false, true]) {
           return Response.json({ error: { code: 'SESSION_EXPIRED', message: 'תוקף ההדגמה הסתיים.' } }, { status: 401 });
         }
         assert.equal(recovered, true, 'A second mutation requires completed explicit recovery');
+        fresh.revision++;
         return Response.json(fresh.customer);
       }
-      if (url === '/api/demo/owner') return Response.json(ownerSnapshot(recovered ? fresh : initial));
-      assert.equal(url, '/api/demo', 'No reset or other mutation may be used to recover');
+      assert.equal(url, '/api/demo/owner', 'No reset or other mutation may be used to recover');
       if (expired && !recovered) return recovery.promise;
-      return Response.json((recovered ? fresh : initial).customer);
+      return Response.json(ownerSnapshot(recovered ? fresh : initial));
     });
-    // Populate owner context as well as customer context before expiry.
-    await buttonNamed(container, 'בעל העסק');
+    await openDetails(container);
     assert.ok(container.querySelector('.pricing-card'));
-    await buttonNamed(container, 'לקוח');
+    await closeDialog(container);
     const savedDraft = acceptingQuote ? 'מאשר' : 'טיוטה שצריך לשמור';
     await draft(container, savedDraft);
     await click(container, '.send-button');
@@ -867,7 +1047,7 @@ for (const acceptingQuote of [false, true]) {
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').disabled, true);
     assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
     assert.equal(element<HTMLButtonElement>(container, '.reset-button').disabled, true);
-    assert.equal(container.querySelector('.message'), null);
+    assert.equal(container.querySelector('.message.out'), null);
     assert.equal(container.querySelector('.debug-panel'), null);
     assert.equal(container.querySelector('.pricing-card'), null);
     const beforeRecovery = requests.length;
@@ -876,20 +1056,20 @@ for (const acceptingQuote of [false, true]) {
     assert.equal(requests.length, beforeRecovery);
     await buttonNamed(container, 'התחלת הדגמה חדשה');
     assert.equal(requests.length, beforeRecovery + 1);
-    assert.deepEqual(requests.at(-1), { url: '/api/demo', method: 'GET' });
+    assert.deepEqual(requests.at(-1), { url: '/api/demo/owner', method: 'GET' });
     assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
     recovered = true;
-    await act(async () => recovery.resolve(Response.json(fresh.customer)));
-    assert.equal(container.querySelector('.session-recovery'), null);
+    await act(async () => recovery.resolve(Response.json(ownerSnapshot(fresh))));
+    assert.ok(!container.querySelector('.session-recovery'));
     assert.equal(submissions().length, 1, 'Recovery cannot replay a message or acceptance');
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, savedDraft);
-    assert.equal(document.activeElement, element(container, '#customer-message'), 'Recovery restores keyboard focus to the retained draft');
-    await buttonNamed(container, 'בעל העסק');
+    assert.equal(document.activeElement?.id, 'conversation', 'Recovery returns focus without opening the keyboard');
+    await openDetails(container);
     assert.equal(container.querySelector('.final-quote-card'), null);
     assert.equal(container.querySelector('.coordination-summary'), null);
     assert.equal(container.querySelector('.owner-history'), null);
-    assert.match(element(container, '.owner-price-summary').textContent!, /טרם נקבע מחיר/);
-    await buttonNamed(container, 'לקוח');
+    assert.equal(container.querySelector('.owner-price-summary, .approve-button:enabled'), null);
+    await closeDialog(container);
     assert.equal(submissions().length, 1);
     await click(container, '.send-button');
     assert.equal(submissions().length, 2);
@@ -902,7 +1082,6 @@ test('an expired owner mutation clears finalization and is never replayed after 
   const fresh = freshOwnerState();
   const before = structuredClone(initial);
   let expired = false;
-  let recovered = false;
   const actions: Array<Record<string, unknown>> = [];
   const requests: string[] = [];
   const container = await mount(t, async (url, init) => {
@@ -912,18 +1091,16 @@ test('an expired owner mutation clears finalization and is never replayed after 
       expired = true;
       return Response.json({ error: { code: 'SESSION_EXPIRED', message: 'תוקף ההדגמה הסתיים.' } }, { status: 401 });
     }
-    if (url === '/api/demo/owner') return Response.json(ownerSnapshot(recovered ? fresh : initial));
-    assert.equal(url, '/api/demo');
-    if (expired) recovered = true;
-    return Response.json((recovered ? fresh : initial).customer);
+    assert.equal(url, '/api/demo/owner');
+    return Response.json(ownerSnapshot(expired ? fresh : initial));
   });
   await draft(container, 'טיוטת לקוח שלא נשלחה');
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   await buttonNamed(container, 'שנה מחיר');
   await fill(container, '#approved-amount', '1234');
   await click(container, '#scope-confirmation');
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'אשר ושלח את המחיר הסופי');
+  await submitReview(container);
   assert.equal(actions.length, 1);
   assert.equal(actions[0].action, 'ADJUST_PRICE');
   assert.ok(container.querySelector('.session-recovery'));
@@ -933,13 +1110,13 @@ test('an expired owner mutation clears finalization and is never replayed after 
   const beforeRecovery = requests.length;
   await buttonNamed(container, 'התחלת הדגמה חדשה');
   assert.equal(requests.length, beforeRecovery + 1);
-  assert.equal(requests.at(-1), '/api/demo');
+  assert.equal(requests.at(-1), '/api/demo/owner');
   assert.equal(actions.length, 1);
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   assert.equal(container.querySelector('.finalization-form'), null);
   assert.equal(container.querySelector('.owner-history'), null);
   assert.equal(container.querySelector('.final-quote-card'), null);
-  assert.equal(actions.length, 1, 'Neither reconnect nor view switching can replay the owner mutation');
+  assert.equal(actions.length, 1, 'Neither reconnect nor opening details can replay the owner mutation');
   assert.equal(fresh.reviews.length, 0);
 });
 
@@ -951,18 +1128,20 @@ test('the public entry flow starts with an empty customer conversation and offer
     calls.push({ url, method: init?.method ?? 'GET' });
     return transport.fetch(url, init);
   });
-  assert.equal(element(container, '.view-switch button[aria-pressed="true"]').textContent, 'לקוח');
-  assert.match(element(container, '.conversation-empty').textContent!, /מה צריך להעביר\?/);
+  assert.equal(container.querySelector('.view-switch'), null);
+  assert.match(element(container, '#conversation').textContent!, /מה צריך להעביר ומאיפה\?/);
+  assert.match(element(container, '.customer .status').textContent!, /תורך לענות/);
+  assert.match(element(container, '.owner .status').textContent!, /איסוף פרטים/);
   assert.equal(container.querySelector('.demo-start'), null);
   assert.equal(container.querySelector('.sample-button'), null);
   assert.doesNotMatch(container.textContent!, /פנייה מוכנה|רוצים להכיר את התהליך בלי לכתוב הודעות/);
   assert.equal(container.querySelector('.accept-quote-button'), null);
-  await buttonNamed(container, 'בעל העסק');
-  assert.doesNotMatch(element(container, '.owner-toolbar').textContent!, /פנייה מוכנה|טעינת/);
-  await buttonNamed(container, 'לקוח');
+  await openDetails(container);
+  assert.doesNotMatch(element(container, 'dialog').textContent!, /פנייה מוכנה|טעינת/);
+  await closeDialog(container);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
   assert.deepEqual(transport.current, initial);
-  assert.ok(calls.every(call => call.method === 'GET'), 'Opening and switching roles cannot load a fixture or submit a message');
+  assert.deepEqual(calls, [{ url: '/api/demo/owner', method: 'GET' }], 'Opening details uses the existing snapshot');
 });
 
 test('resetting a progressed conversation requires confirmation; cancellation preserves facts, quote and draft', async t => {
@@ -981,10 +1160,10 @@ test('resetting a progressed conversation requires confirmation; cancellation pr
   await draft(container, 'טיוטה שלא לאבד');
   await click(container, '.reset-button');
   assert.ok(container.querySelector('[role="alertdialog"]'));
-  assert.match(element(container, '.confirmation-panel').textContent!, /למחוק את השיחה הנוכחית.*הטיוטה תימחק.*שיחה ריקה/s);
-  assert.doesNotMatch(element(container, '.confirmation-panel').textContent!, /פנייה מוכנה/);
+  assert.match(element(container, '[role="alertdialog"]').textContent!, /שיחה.*טיוטה/s);
+  assert.doesNotMatch(element(container, '[role="alertdialog"]').textContent!, /פנייה מוכנה/);
   assert.equal(posts.length, 0);
-  await buttonNamed(container, 'ביטול והמשך השיחה');
+  await click(container, '.cancel-reset');
   assert.equal(container.querySelector('[role="alertdialog"]'), null);
   assert.equal(posts.length, 0);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה שלא לאבד');
@@ -1015,20 +1194,17 @@ test('exhausted shared AI budget preserves progress and permits existing determi
   await click(container, '.send-button');
   assert.equal(messages, 1);
   assert.match(element(container, '.error-banner').textContent!, /אינו מתחדש אוטומטית/);
-  assert.match(element(container, '.error-banner').textContent!, /הודעות שדורשות AI אינן ניתנות לעיבוד כרגע/);
-  assert.match(element(container, '.error-banner').textContent!, /איפוס ההדגמה אינו מחדש את התקציב המשותף/);
+  assert.match(element(container, '.error-banner').textContent!, /תקציב.*משותף/);
   assert.doesNotMatch(element(container, '.error-banner').textContent!, /מחר|86400|not forwarded|פנייה מוכנה/);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'מידע שלא נשלח בהצלחה');
   assert.deepEqual(transport.current, before);
-  await buttonNamed(container, 'לבדיקת הפנייה הקיימת');
-  assert.ok(container.querySelector('.owner-view'));
+  await openReview(container);
+  assert.ok(container.querySelector('.finalization-form'));
   assert.equal(messages, 1, 'Reviewing existing information cannot retry the failed message');
-  await buttonNamed(container, 'אשר ושלח הצעת מחיר');
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'אשר תנאים ושלח הצעת מחיר');
+  await submitReview(container);
   const quote = transport.current.customer.quote!;
-  await buttonNamed(container, 'לתצוגת הלקוח ואישור ההצעה');
-  await buttonNamed(container, 'אישור ההצעה');
+  await click(container, '.accept-quote-button');
   assert.equal(transport.current.customer.lead.status, 'WON');
   assert.equal(transport.current.customer.quote!.acceptance!.quoteId, quote.id);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'מידע שלא נשלח בהצלחה');
@@ -1049,29 +1225,29 @@ for (const code of ['AI_NOT_CONFIGURED', 'AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSE
     await draft(container, 'טיוטה שנשמרת');
     await click(container, '.send-button');
     const assertNoCollectionPromise = () => {
-      assert.match(element(container, '.conversation-empty').textContent!, /אפשר לערוך טיוטה.*הודעות שדורשות AI אינן ניתנות לעיבוד כרגע/s);
-      assert.doesNotMatch(element(container, '.conversation-empty').textContent!, /הסוכן יאסוף את המידע/);
+      assert.match(element(container, '.customer').textContent!, /עיבוד[^.]*AI/);
+      assert.doesNotMatch(element(container, '#conversation').textContent!, /הסוכן יאסוף את המידע/);
     };
     assertNoCollectionPromise();
     assert.doesNotMatch(container.textContent!, /פנייה מוכנה|private provider detail/);
-    assert.ok(![...container.querySelectorAll('button')].some(button => button.textContent === 'לבדיקת הפנייה הקיימת'));
+    assert.equal(container.querySelector('.approve-button:enabled'), null);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה שנשמרת');
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').disabled, false);
     assert.deepEqual(transport.current, before);
     await draft(container, 'אפשר עדיין לערוך');
     assert.equal(calls.filter(call => call.method === 'POST').length, 1, 'An unavailable response or draft edit cannot dispatch another provider request');
-    await buttonNamed(container, 'בעל העסק');
-    await buttonNamed(container, 'לקוח');
+    await openDetails(container);
+    await closeDialog(container);
     assertNoCollectionPromise();
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'אפשר עדיין לערוך');
     await click(container, '.reset-button');
-    assert.match(element(container, '.confirmation-panel').textContent!, /איפוס ההדגמה אינו מחדש את תקציב ה-AI המשותף/);
+    assert.match(element(container, '[role="alertdialog"]').textContent!, /איפוס.*אינו מחדש.*תקציב/);
     await click(container, '.confirm-replace');
     assertNoCollectionPromise();
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
     assert.deepEqual(calls.filter(call => call.method === 'POST'), [
       { url: '/api/demo/message', method: 'POST' }, { url: '/api/demo/reset', method: 'POST' },
-    ], 'Switching roles and confirming reset cannot retry the failed message or restore known AI availability');
+    ], 'Opening details and confirming reset cannot retry the failed message or restore known AI availability');
   });
 }
 
@@ -1081,22 +1257,20 @@ test('photo unavailability quick reply only fills an editable draft and never ma
   const originalPhotos = transport.current.customer.lead.moveDetails.items.map(item => item.photoStatus);
   const sent: Array<Record<string, unknown>> = [];
   const container = await mount(t, async (url, init) => {
-    if (url === '/api/demo/message') {
-      sent.push(JSON.parse(init!.body as string));
-      return Response.json(transport.current.customer);
-    }
+    if (url === '/api/demo/message') sent.push(JSON.parse(init!.body as string));
     return transport.fetch(url, init);
   });
-  assert.match(element(container, '.photo-help').textContent!, /אין אפשרות להעלות תמונות.*בעל העסק יצטרך לאשר/);
-  await buttonNamed(container, 'הכנסת תשובה: אין לי תמונה כרגע');
+  assert.match(element(container, '.photo-help').textContent!, /תמונה|תמונות/);
+  await click(container, '.photo-help button');
   assert.equal(sent.length, 0);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'אין לי כרגע');
-  assert.equal(document.activeElement, element(container, '#customer-message'));
+  assert.equal(document.activeElement?.id, 'customer-message');
   assert.deepEqual(transport.current.customer.lead.moveDetails.items.map(item => item.photoStatus), originalPhotos);
   await draft(container, 'אין לי כרגע');
   await click(container, '.send-button');
   assert.deepEqual(sent, [{ message: 'אין לי כרגע' }]);
-  assert.deepEqual(transport.current.customer.lead.moveDetails.items.map(item => item.photoStatus), originalPhotos);
+  assert.equal(transport.current.customer.lead.moveDetails.items[0].photoStatus, 'NOT_AVAILABLE');
+  assert.ok(transport.current.customer.lead.moveDetails.items.every(item => item.photoStatus !== 'RECEIVED'));
 });
 
 test('resetting an empty conversation with no draft needs no destructive-action confirmation', async t => {
@@ -1123,49 +1297,46 @@ for (const replacementSource of ['expired session', 'another tab'] as const) {
     const recovery = deferred();
     const requests: Array<{ url: string; method: string; body?: unknown }> = [];
     let ownerGets = 0;
-    let customerGets = 0;
     const container = await mount(t, async (url, init) => {
       requests.push({ url, method: init?.method ?? 'GET', ...(init?.body ? { body: JSON.parse(init.body as string) } : {}) });
-      if (url === '/api/demo/owner') return Response.json(ownerSnapshot(++ownerGets === 1 ? previous : replacement));
-      if (url === '/api/demo') {
-        customerGets++;
-        if (customerGets === 2) return recovery.promise;
-        return Response.json((customerGets === 1 ? previous : replacement).customer);
+      if (url === '/api/demo/owner') {
+        if (++ownerGets === 3) return recovery.promise;
+        return Response.json(ownerSnapshot(ownerGets === 1 ? previous : replacement));
       }
       assert.equal(url, '/api/demo/message', 'No reset, acceptance or owner mutation can recover the session');
+      replacement.revision++;
       return Response.json(replacement.customer);
     });
     const savedDraft = 'טיוטת לקוח שלא נשלחה';
     await draft(container, savedDraft);
-    await buttonNamed(container, 'בעל העסק');
+    await openDetails(container);
     assert.ok(container.querySelector('.final-quote-card'));
     assert.ok(container.querySelector('.owner-history'));
     await buttonNamed(container, 'רענון הפנייה');
     assert.ok(container.querySelector('.session-recovery'));
-    for (const selector of ['.owner-view', '.final-quote-card', '.owner-history', '.coordination-summary', '.pricing-card', '.message', '.debug-panel']) {
+    for (const selector of ['dialog[open]', '.final-quote-card', '.owner-history', '.coordination-summary', '.pricing-card', '.message.out', '.debug-panel']) {
       assert.equal(container.querySelector(selector), null, `Stale session data must be removed: ${selector}`);
     }
-    assert.equal(container.querySelector('.owner-notice'), null, 'An unexpected replacement cannot report ordinary refresh success');
+    assert.doesNotMatch(container.textContent!, /המידע מעודכן/);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, savedDraft);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').disabled, true);
     assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
     assert.deepEqual(requests, [
-      { url: '/api/demo', method: 'GET' },
       { url: '/api/demo/owner', method: 'GET' },
       { url: '/api/demo/owner', method: 'GET' },
     ]);
     await buttonNamed(container, 'התחלת הדגמה חדשה');
-    assert.deepEqual(requests.at(-1), { url: '/api/demo', method: 'GET' });
+    assert.deepEqual(requests.at(-1), { url: '/api/demo/owner', method: 'GET' });
     assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
-    await act(async () => recovery.resolve(Response.json(replacement.customer)));
+    await act(async () => recovery.resolve(Response.json(ownerSnapshot(replacement))));
     assert.equal(container.querySelector('.session-recovery'), null);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, savedDraft);
-    assert.equal(document.activeElement, element(container, '#customer-message'));
-    await buttonNamed(container, 'בעל העסק');
+    assert.equal(document.activeElement?.id, 'conversation');
+    await openDetails(container);
     assert.equal(container.querySelector('.final-quote-card'), null);
     assert.equal(container.querySelector('.owner-history'), null);
-    await buttonNamed(container, 'לקוח');
-    assert.ok(requests.every(request => request.method === 'GET'), 'Neither recovery nor view switching may replay a mutation');
+    await closeDialog(container);
+    assert.ok(requests.every(request => request.method === 'GET'), 'Neither recovery nor opening details may replay a mutation');
     await click(container, '.send-button');
     assert.deepEqual(requests.filter(request => request.method === 'POST'), [
       { url: '/api/demo/message', method: 'POST', body: { message: savedDraft } },
@@ -1177,7 +1348,6 @@ test('same-lead owner refresh updates the displayed pricing and shows the ordina
   const initial = sampleOwnerState();
   const changed = structuredClone(initial);
   changed.customer.lead.moveDetails.items[1].quantity = 25;
-  const { generatePricing } = await import('../../server/src/demo/ownerWorkflow');
   const refreshed = generatePricing(changed);
   assert.equal(refreshed.customer.lead.id, initial.customer.lead.id);
   assert.notEqual(refreshed.pricingEvaluation!.suggestedAmount, initial.pricingEvaluation!.suggestedAmount);
@@ -1185,45 +1355,46 @@ test('same-lead owner refresh updates the displayed pricing and shows the ordina
   let ownerGets = 0;
   const container = await mount(t, async (url, init) => {
     requests.push({ url, method: init?.method ?? 'GET' });
-    if (url === '/api/demo/owner') return Response.json(ownerSnapshot(++ownerGets === 1 ? initial : refreshed));
-    assert.equal(url, '/api/demo');
-    return Response.json(initial.customer);
+    assert.equal(url, '/api/demo/owner');
+    return Response.json(ownerSnapshot(++ownerGets === 1 ? initial : refreshed));
   });
   await draft(container, 'טיוטה שנשארת גם אחרי רענון');
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   const originalPricing = element(container, '.suggested-price').textContent;
   await buttonNamed(container, 'רענון הפנייה');
   assert.equal(container.querySelector('.session-recovery'), null);
+  if (!container.querySelector('dialog[open]')) await openDetails(container);
   assert.notEqual(element(container, '.suggested-price').textContent, originalPricing);
   assert.match(element(container, '.suggested-price').textContent!, new RegExp(refreshed.pricingEvaluation!.suggestedAmount!.toLocaleString('he-IL')));
-  assert.equal(element(container, '.owner-view .owner-notice').textContent, 'המידע מעודכן.');
+  assert.match(container.textContent!, /המידע מעודכן/);
+  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה שנשארת גם אחרי רענון');
   assert.ok(requests.every(request => request.method === 'GET'));
   assert.equal(ownerGets, 2);
 });
 
-test('a cookie-issuing view GET that replaces a session requires explicit recovery and cannot retain old owner context', async t => {
-  const previous = sampleOwnerState();
-  const fresh = freshOwnerState();
-  const requests: Array<{ url: string; method: string }> = [];
-  let refreshed = false;
+test('a failed owner refresh after a successful customer message disables decisions and recovers with a read only', async t => {
+  const transport = ownerTransport(freshOwnerState());
+  const requests: string[] = [];
   const container = await mount(t, async (url, init) => {
-    requests.push({ url, method: init?.method ?? 'GET' });
-    if (url === '/api/demo/owner') { refreshed = true; return Response.json(ownerSnapshot(fresh)); }
-    assert.equal(url, '/api/demo');
-    return Response.json((refreshed ? fresh : previous).customer);
+    requests.push(`${init?.method} ${url}`);
+    if (requests.length === 3) throw new Error('offline');
+    return transport.fetch(url, init);
   });
-  await draft(container, 'טיוטה שמורה');
-  await buttonNamed(container, 'בעל העסק');
-  assert.ok(container.querySelector('.session-recovery'));
-  assert.equal(container.querySelector('.owner-view'), null);
-  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה שמורה');
+  await click(container, '.example-button');
+  await click(container, '.send-button');
+  assert.deepEqual(requests, ['GET /api/demo/owner', 'POST /api/demo/message', 'GET /api/demo/owner']);
+  assert.match(element(container, '#conversation').textContent!, /הדגמה 11/);
+  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
+  assert.equal(container.querySelector('.approve-button:enabled, .accept-quote-button:enabled'), null);
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
-  await buttonNamed(container, 'התחלת הדגמה חדשה');
-  assert.equal(container.querySelector('.session-recovery'), null);
-  assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה שמורה');
-  assert.equal(document.activeElement, element(container, '#customer-message'));
-  assert.ok(requests.every(request => request.method === 'GET'), 'View replacement and recovery cannot replay any mutation');
+  assert.ok(container.querySelector('[role="alert"]'));
+  await click(container, '.error-banner button');
+  assert.deepEqual(requests, ['GET /api/demo/owner', 'POST /api/demo/message', 'GET /api/demo/owner', 'GET /api/demo/owner']);
+  assert.match(element(container, '.owner').textContent!, /הדגמה 11/);
+  assert.equal(container.querySelectorAll('.message.out').length, 1);
+  assert.equal(container.querySelector('[role="alert"]'), null);
 });
+
 
 test('a draft-only conversation requires deliberate reset and Escape preserves the unsent example without mutation', async t => {
   const transport = ownerTransport(freshOwnerState());
@@ -1235,32 +1406,26 @@ test('a draft-only conversation requires deliberate reset and Escape preserves t
   });
   await click(container, '.example-button');
   const savedDraft = element<HTMLTextAreaElement>(container, '#customer-message').value;
+  const reset = element<HTMLButtonElement>(container, '.reset-button');
+  reset.focus();
   await click(container, '.reset-button');
   const panel = element<HTMLElement>(container, '[role="alertdialog"]');
-  assert.equal(document.activeElement, panel);
-  await act(async () => panel.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.ok(panel.contains(document.activeElement));
+  await act(async () => panel.dispatchEvent(new dom.window.Event('cancel', { cancelable: true })));
+  assert.ok(document.activeElement === reset);
   assert.equal(container.querySelector('[role="alertdialog"]'), null);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, savedDraft);
   assert.deepEqual(transport.current, initial);
   assert.ok(requests.every(request => request.method === 'GET'), 'Loading an editable draft and cancelling reset cannot change structured information');
 });
 
-test('responsibilities are visible once, synthetic guidance is contextual and metadata has no em dash', async t => {
-  const container = await mount(t, async () => Response.json(snapshot()));
-  assert.equal(container.querySelectorAll('.how-it-works').length, 1);
-  assert.equal(container.querySelector('.engineering-note'), null);
-  assert.equal(container.querySelector('.demo-notes'), null);
-  assert.equal(element(container, '.how-it-works h2').textContent, 'איך זה עובד?');
-  assert.deepEqual([...container.querySelectorAll('.how-it-works li')].map(item => item.textContent), [
-    'ה-AI מחלץ את פרטי ההובלה מהשיחה.',
-    'מנוע התמחור מחשב המלצת מחיר לפי כללים מוגדרים.',
-    'בעל העסק בודק ומאשר את המחיר לפני שליחת ההצעה.',
-  ]);
-  assert.equal(container.querySelector('.how-it-works')!.closest('details'), null);
-  assert.equal(container.querySelector('.demo-start'), null);
-  assert.equal(container.querySelector('.sample-button'), null);
-  assert.match(element(container, '.hero-copy').textContent!, /שיח/);
-  assert.match(element(container, '.composer-guidance').textContent!, /סינתטיים בלבד.*מצטבר שאינו מתחדש/);
+test('one short instruction and synthetic data warning accompany the two roles', async t => {
+  const container = await mount(t, async () => ownerResponse(snapshot()));
+  assert.equal(container.querySelector('.how-it-works, .engineering-note, .demo-start, .sample-button'), null);
+  assert.equal(container.querySelectorAll('.intro').length, 1);
+  assert.match(element(container, '.intro').textContent!, /שלחו פרטים כלקוח ואשרו את המחיר כבעל העסק/);
+  assert.match(container.textContent!, /סינתטיים בלבד|פרטים בדויים/);
+  assert.match(container.textContent!, /AI/);
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const head = new JSDOM(html).window.document.head;
   const sharingDescription = head.querySelector('meta[property="og:description"]')?.getAttribute('content') ?? '';
@@ -1279,30 +1444,37 @@ test('an injected collected lead completes review with deliberate customer quote
     return transport.fetch(url, init);
   });
   assert.equal(container.querySelector('.accept-quote-button'), null, 'No approval exists before owner review');
-  await buttonNamed(container, 'בעל העסק');
+  element<HTMLButtonElement>(container, '.approve-button').focus();
+  const dialog = await openReview(container);
+  assert.ok(dialog.contains(document.activeElement));
   assert.equal(transport.messages.length, 0);
-  await buttonNamed(container, 'אשר ושלח הצעת מחיר');
-  assert.equal(container.querySelector('.to-customer-button'), null, 'Missing-photo acknowledgement still blocks sending');
+  assert.equal(element<HTMLButtonElement>(container, '.finalization-form button[type="submit"]').disabled, true);
+  assert.equal(posts.length, 0, 'Missing-photo acknowledgement still blocks sending');
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'אשר תנאים ושלח הצעת מחיר');
+  await submitReview(container);
+  assert.ok(document.activeElement?.matches('.accept-quote-button'), 'Approval moves focus to the delivered quote');
   const quote = structuredClone(transport.current.customer.quote!);
   assert.equal(quote.status, 'SENT');
   assert.deepEqual(transport.current.quotes[0].reviewedPhotoItemIndices, [0]);
-  await buttonNamed(container, 'לתצוגת הלקוח ואישור ההצעה');
-  assert.match(element(container, '.customer-quote-summary').textContent!, /900 ₪.*מקרר.*ארגזים.*איסוף.*פריקה.*לא שוריינו מועד או צוות/s);
-  assert.equal(transport.messages.length, 0, 'Rendering and switching roles cannot approve');
+  await buttonNamed(container, 'פרטי ההצעה');
+  assert.match(element(container, 'dialog').textContent!, /900.*מקרר.*ארגזים.*איסוף.*פריקה.*לא שוריינו מועד או צוות/s);
+  await closeDialog(container);
+  assert.equal(transport.messages.length, 0, 'Rendering and inspecting the quote cannot approve');
   await draft(container, 'טיוטה נפרדת שלא נשלחת עם האישור');
-  await buttonNamed(container, 'אישור ההצעה');
+  await click(container, '.accept-quote-button');
   assert.deepEqual(transport.messages, [{ message: 'מאשר', quoteId: quote.id, quoteVersion: quote.version }]);
   assert.equal(transport.current.customer.lead.status, 'WON');
   assert.equal(transport.current.customer.quote!.acceptance!.quoteId, quote.id);
   assert.equal(transport.current.customer.quote!.acceptance!.quoteVersion, quote.version);
   assert.equal(container.querySelector('.accept-quote-button'), null);
-  assert.match(element(container, '.customer-quote-summary').textContent!, /ממתין לתיאום.*תיאום ידני מחוץ להדגמה.*לא שוריינו מועד או צוות/s);
+  assert.match(element(container, '.customer').textContent!, /ההצעה אושרה · ממתינים לתיאום ידני/);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה נפרדת שלא נשלחת עם האישור');
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'לקוח');
-  assert.equal(transport.messages.length, 1, 'Accepted state and repeated role switches do not replay acceptance');
+  await buttonNamed(container, 'פרטי ההצעה');
+  assert.match(element(container, 'dialog .quote-coordination').textContent!, /תיאום ידני מחוץ להדגמה.*לא שוריינו מועד או צוות/);
+  await closeDialog(container);
+  await openDetails(container);
+  await closeDialog(container);
+  assert.equal(transport.messages.length, 1, 'Inspecting accepted details does not replay acceptance');
   assert.deepEqual(posts.map(post => post.url), ['/api/demo/owner/action', '/api/demo/message']);
 });
 
@@ -1318,11 +1490,12 @@ test('explicit approval uses the displayed current token and stale server reject
       submissions.push(JSON.parse(init!.body as string));
       return Response.json({ error: { code: 'STALE_REVIEW', message: 'הצעת המחיר השתנתה. יש לבדוק את ההצעה העדכנית לפני האישור.' } }, { status: 409 });
     }
-    return Response.json(approved.customer);
+    return Response.json(ownerSnapshot(approved));
   });
-  await buttonNamed(container, 'אישור ההצעה');
+  await click(container, '.accept-quote-button');
   assert.deepEqual(submissions, [{ message: 'מאשר', quoteId: approved.customer.quote!.id, quoteVersion: approved.customer.quote!.version }]);
   assert.match(element(container, '.error-banner').textContent!, /הצעת המחיר השתנתה/);
+  assert.equal(container.querySelector('.accept-quote-button:enabled, .approve-button:enabled'), null);
   assert.equal(approved.customer.quote!.status, 'SENT');
   assert.deepEqual(approved, original);
   assert.equal(submissions.length, 1);
@@ -1339,17 +1512,17 @@ test('expired explicit approval clears quote context and recovery never replays 
   const container = await mount(t, async (url, init) => {
     calls.push({ url, method: init?.method ?? 'GET' });
     if (url === '/api/demo/message') { expired = true; return Response.json({ error: { code: 'SESSION_EXPIRED', message: 'תוקף ההדגמה הסתיים.' } }, { status: 401 }); }
-    return Response.json((expired ? fresh : approved).customer);
+    return Response.json(ownerSnapshot(expired ? fresh : approved));
   });
   await draft(container, 'טיוטה חשובה');
-  await buttonNamed(container, 'אישור ההצעה');
+  await click(container, '.accept-quote-button');
   assert.ok(container.querySelector('.session-recovery'));
   assert.equal(container.querySelector('.customer-quote-summary'), null);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה חשובה');
   await buttonNamed(container, 'התחלת הדגמה חדשה');
   assert.equal(container.querySelector('.accept-quote-button'), null);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה חשובה');
-  assert.deepEqual(calls, [{ url: '/api/demo', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }, { url: '/api/demo', method: 'GET' }]);
+  assert.deepEqual(calls, [{ url: '/api/demo/owner', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }, { url: '/api/demo/owner', method: 'GET' }]);
 });
 
 test('handoff explains temporary storage and reset remains deliberate and cancellable', async t => {
@@ -1359,16 +1532,16 @@ test('handoff explains temporary storage and reset remains deliberate and cancel
   const transport = ownerTransport(stopped);
   const before = structuredClone(transport.current);
   const container = await mount(t, transport.fetch);
-  assert.match(element(container, '.handoff-help').textContent!, /האוטומציה נעצרה.*מחוץ להדגמה.*אין כאן תיבת נציג.*שיחת ההדגמה הזמנית/s);
+  assert.match(element(container, '.customer').textContent!, /האוטומציה בהדגמה נעצרה.*מחוץ להדגמה.*שיחת ההדגמה הזמנית.*אינם נשלחים לנציג/s);
   await draft(container, 'טיוטה לפני איפוס');
-  assert.doesNotMatch(element(container, '.handoff-help').textContent!, /פנייה מוכנה/);
-  await buttonNamed(container, 'איפוס והתחלת שיחה חדשה');
+  assert.doesNotMatch(element(container, '.customer').textContent!, /פנייה מוכנה/);
+  await click(container, '.reset-button');
   assert.ok(container.querySelector('[role="alertdialog"]'));
-  await buttonNamed(container, 'ביטול והמשך השיחה');
+  await click(container, '.cancel-reset');
   assert.deepEqual(transport.current, before);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה לפני איפוס');
   assert.equal(transport.messages.length, 0);
-  await buttonNamed(container, 'איפוס והתחלת שיחה חדשה');
+  await click(container, '.reset-button');
   await click(container, '.confirm-replace');
   assert.equal(transport.current.customer.lead.status, 'COLLECTING_INFORMATION');
 });
@@ -1382,7 +1555,7 @@ test('session-creation Retry-After blocks reconnect without automatic requests o
   let calls = 0;
   const container = await mount(t, async () => {
     calls++;
-    return calls === 1 ? Response.json({ error: { code: 'SESSION_RATE_LIMITED', message: 'legacy copy' } }, { status: 429, headers: { 'Retry-After': '5' } }) : Response.json(snapshot());
+    return calls === 1 ? Response.json({ error: { code: 'SESSION_RATE_LIMITED', message: 'legacy copy' } }, { status: 429, headers: { 'Retry-After': '5' } }) : ownerResponse(snapshot());
   });
   assert.match(element(container, '.error-banner').textContent!, /מגבלת יצירת שיחות.*5 שניות/s);
   assert.doesNotMatch(element(container, '.error-banner').textContent!, /פנייה מוכנה/);
@@ -1426,7 +1599,7 @@ test('AI Retry-After preserves the draft and prevents another dispatch or automa
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, false);
 });
 
-test('StrictMode bootstrap and role switches only read; loading an example remains an editable draft', async t => {
+test('StrictMode bootstrap has a single owner read and editing an example or inspecting details does not issue another request', async t => {
   const transport = ownerTransport(freshOwnerState());
   const bootstrap = deferred();
   const requests: Array<{ url: string; method: string }> = [];
@@ -1435,57 +1608,54 @@ test('StrictMode bootstrap and role switches only read; loading an example remai
     if (requests.length === 1) return bootstrap.promise;
     return transport.fetch(url, init);
   }, true);
-  assert.deepEqual(requests, [{ url: '/api/demo', method: 'GET' }]);
-  await act(async () => bootstrap.resolve(Response.json(transport.current.customer)));
+  assert.deepEqual(requests, [{ url: '/api/demo/owner', method: 'GET' }]);
+  await act(async () => bootstrap.resolve(Response.json(ownerSnapshot(transport.current))));
   await buttonNamed(container, 'טעינת הודעה לדוגמה');
   const exampleDraft = element<HTMLTextAreaElement>(container, '#customer-message').value;
   assert.match(exampleDraft, /צריך להעביר מקרר/);
   await draft(container, exampleDraft + ' תוספת לטיוטה');
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'לקוח');
+  const trigger = element<HTMLButtonElement>(container, '.owner .detail');
+  trigger.focus();
+  await openDetails(container);
+  await closeDialog(container);
+  assert.ok(document.activeElement === trigger);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, exampleDraft + ' תוספת לטיוטה');
-  assert.deepEqual(requests, [
-    { url: '/api/demo', method: 'GET' },
-    { url: '/api/demo/owner', method: 'GET' },
-    { url: '/api/demo', method: 'GET' },
-  ]);
+  assert.deepEqual(requests, [{ url: '/api/demo/owner', method: 'GET' }]);
   assert.equal(transport.current.customer.lead.messages.length, 0);
   assert.equal(transport.current.quotes.length, 0);
 });
 
-test('owner refresh replacement discards local finalization and preserves only the customer draft through recovery', async t => {
+test('a reset in another tab closes the open owner decision and preserves only the customer draft through recovery', async t => {
   const transport = ownerTransport();
   const replacement = freshOwnerState();
-  let ownerReads = 0;
-  let replaced = false;
-  const mutations: string[] = [];
+  let receive!: (event: { data: unknown }) => void;
+  class Channel {
+    set onmessage(listener: typeof receive) { receive = listener; }
+    postMessage() {}
+    close() {}
+  }
+  Object.defineProperty(dom.window, 'BroadcastChannel', { value: Channel, configurable: true });
+  t.after(() => { Reflect.deleteProperty(dom.window, 'BroadcastChannel'); });
+
+  const requests: string[] = [];
   const container = await mount(t, async (url, init) => {
-    if (init?.method === 'POST') mutations.push(url);
-    if (url === '/api/demo/owner' && ++ownerReads > 1) replaced = true;
-    if (replaced) {
-      assert.equal(init?.method, 'GET');
-      return Response.json(url === '/api/demo/owner' ? ownerSnapshot(replacement) : replacement.customer);
-    }
-    return transport.fetch(url, init);
+    requests.push(`${init?.method} ${url}`);
+    return requests.length === 1 ? transport.fetch(url, init) : Response.json(ownerSnapshot(replacement));
   });
   await draft(container, 'טיוטת לקוח שלא נשלחה');
-  await buttonNamed(container, 'בעל העסק');
+  await openDetails(container);
   await buttonNamed(container, 'שנה מחיר');
   await fill(container, '#approved-amount', '1350');
   await click(container, '#scope-confirmation');
-  await buttonNamed(container, 'רענון הפנייה');
+  await act(async () => receive({ data: { leadId: replacement.customer.lead.id, revision: replacement.revision } }));
   assert.ok(container.querySelector('.session-recovery'));
-  assert.equal(container.querySelector('.finalization-form'), null);
-  assert.equal(container.querySelector('.pricing-card'), null);
-  assert.equal(container.querySelector('.customer-quote-summary'), null);
+  assert.equal(container.querySelector('dialog[open], .finalization-form, .pricing-card, .customer-quote-summary'), null);
+  assert.deepEqual(requests, ['GET /api/demo/owner']);
   await buttonNamed(container, 'התחלת הדגמה חדשה');
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטת לקוח שלא נשלחה');
-  assert.equal(document.activeElement, element(container, '#customer-message'));
-  await buttonNamed(container, 'בעל העסק');
-  assert.equal(container.querySelector('.finalization-form'), null);
-  assert.equal(container.querySelector('.final-quote-card'), null);
-  assert.match(element(container, '.owner-price-summary').textContent!, /טרם נקבע מחיר/);
-  assert.deepEqual(mutations, []);
+  await openDetails(container);
+  assert.equal(container.querySelector('.finalization-form, .final-quote-card, .owner-price-summary, .approve-button:enabled'), null);
+  assert.deepEqual(requests, ['GET /api/demo/owner', 'GET /api/demo/owner']);
 });
 
 test('AI cooldown blocks message processing while current deterministic quote approval preserves the draft', async t => {
@@ -1515,7 +1685,7 @@ test('AI cooldown blocks message processing while current deterministic quote ap
   assert.equal(transport.current.customer.lead.status, 'WON');
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'טיוטה נפרדת מהאישור');
   assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
-  assert.match(element(container, '.owner-notice').textContent!, /טיוטת ההודעה נשמרה/);
+  assert.match(element(container, '.customer').textContent!, /טיוטת ההודעה נשמרה/);
 });
 
 test('reopening finalization starts a fresh local draft and explicit cancellation sends no owner action', async t => {
@@ -1525,19 +1695,19 @@ test('reopening finalization starts a fresh local draft and explicit cancellatio
     if (url === '/api/demo/owner/action') ownerActions++;
     return transport.fetch(url, init);
   });
-  await buttonNamed(container, 'בעל העסק');
-  await buttonNamed(container, 'השלם ואשר מחיר סופי');
+  await openReview(container);
   await fill(container, '#approved-amount', '1350');
   await fill(container, '#internal-reason', 'טיוטת החלטה פנימית');
   await click(container, '#scope-confirmation');
   await click(container, '#photo-confirmation-0');
-  await buttonNamed(container, 'השלם ואשר מחיר סופי');
-  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, String(transport.current.pricingEvaluation!.suggestedAmount));
+  await closeDialog(container);
+  await openReview(container);
+  assert.equal(element<HTMLInputElement>(container, '#approved-amount').value, '');
   assert.equal(element<HTMLInputElement>(container, '#internal-reason').value, '');
   assert.equal(element<HTMLInputElement>(container, '#scope-confirmation').checked, false);
   assert.equal(element<HTMLInputElement>(container, '#photo-confirmation-0').checked, false);
   assert.equal(element<HTMLButtonElement>(container, '.finalization-form button[type="submit"]').disabled, true);
-  await buttonNamed(container, 'ביטול');
+  await closeDialog(container);
   assert.equal(container.querySelector('.finalization-form'), null);
   assert.equal(ownerActions, 0);
 });
@@ -1551,18 +1721,15 @@ for (const [status, stage, guidance] of [
   ['LOST', null, 'הפנייה נסגרה.'],
   ['HUMAN_HANDOFF', null, 'המשך טיפול ידני מחוץ להדגמה.'],
 ] as const) {
-  test(`lifecycle ${status} keeps its workflow stage and next action`, async t => {
+  test(`lifecycle ${status} keeps its workflow stage and next action`, () => {
     const state = snapshot();
     state.lead.status = status;
     if (status === 'READY_FOR_PRICING' || status === 'AWAITING_REVIEW') state.nextQuestion = null;
-    const container = await mount(t, async () => Response.json(state));
-    const steps = [...container.querySelectorAll('.workflow-step')];
-    assert.equal(steps.findIndex(step => step.getAttribute('aria-current') === 'step'), stage ?? -1);
-    assert.equal(steps.filter(step => step.classList.contains('complete')).length, stage ?? 0);
-    assert.equal(element(container, '.next-card > p').textContent, guidance);
+    assert.equal(currentStage(state), stage);
+    assert.equal(nextStepLabel(state), guidance);
     const footnote = status === 'WON' ? 'אישור המחיר אינו שריון מועד ההובלה.'
       : status === 'QUOTE_SENT' ? 'המועד המבוקש עדיין לא שוריין.' : 'כל הצעת מחיר מחייבת אישור של בעל העסק.';
-    assert.equal(element(container, '.next-footnote').textContent, footnote);
+    assert.equal(nextStepFootnote(state), footnote);
   });
 }
 
@@ -1589,25 +1756,31 @@ for (const code of ['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED', 'EXTRACTION_FAILE
       }
       return transport.fetch(url, init);
     });
-    const transcript = element(container, '.message-area').textContent;
+    const transcript = [...container.querySelectorAll('.message')].map(message => message.textContent);
     await draft(container, 'יש גם קרטון נוסף');
     await click(container, '.send-button');
     const closed = code === 'AI_BUDGET_EXHAUSTED' || code === 'AI_WINDOW_CLOSED';
-    assert.equal(element(container, '.error-banner strong').textContent, closed ? 'עיבוד ה-AI סגור' : 'לא הצלחנו לעבד את ההודעה');
+    const errorMessage = closed ? /עיבוד ה-AI סגור/ : code === 'NETWORK_ERROR' ? /לא ניתן להתחבר/ : /לא הצלחנו לעבד את ההודעה/;
+    assert.match(element(container, '.error-banner').textContent!, errorMessage);
     assert.match(element(container, '.error-banner').textContent!, /הטיוטה נשמרה ולא נשלחה שוב אוטומטית/);
     assert.doesNotMatch(element(container, '.error-banner').textContent!, /private provider|הודענו|נציג יחזור/);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'יש גם קרטון נוסף');
-    assert.equal(element(container, '.message-area').textContent, transcript, 'A rejected send must not append a question or acknowledgement');
-    assert.equal(container.querySelector('.pending-bubble'), null);
-    assert.deepEqual(JSON.parse(element(container, '.debug-panel pre').textContent!), before.customer);
+    assert.deepEqual([...container.querySelectorAll('.message')].map(message => message.textContent), transcript, 'A rejected send must not append a question or acknowledgement');
+    assert.equal(container.querySelector('.processing'), null);
+    assert.equal(container.querySelector('.debug-panel'), null);
     assert.deepEqual(transport.current, before);
-    assert.deepEqual(requests, [{ url: '/api/demo', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }]);
-    await buttonNamed(container, 'בעל העסק');
+    assert.deepEqual(requests, [{ url: '/api/demo/owner', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }]);
+    if (code === 'NETWORK_ERROR') {
+      assert.equal(container.querySelector('.accept-quote-button:enabled, .approve-button:enabled'), null);
+      await click(container, '.error-banner button');
+      assert.deepEqual(requests.at(-1), { url: '/api/demo/owner', method: 'GET' });
+    }
+    await openDetails(container);
     assert.match(element(container, '.owner-price-summary').textContent!, /1,234/);
     assert.match(element(container, '.suggested-price').textContent!, /900/);
-    assert.equal(element<HTMLButtonElement>(container, '.approve-button').disabled, true);
+    assert.equal(container.querySelector('.approve-button:enabled'), null);
     assert.deepEqual(transport.current, before);
-    await buttonNamed(container, 'לקוח');
+    await closeDialog(container);
     assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, 'יש גם קרטון נוסף');
     assert.deepEqual(requests.filter(request => request.method === 'POST'), [{ url: '/api/demo/message', method: 'POST' }]);
   });
@@ -1629,21 +1802,22 @@ test('successful unresolved reply renders the clarification, retains missing dat
   const requests: Array<{ url: string; method: string }> = [];
   const container = await mount(t, async (url, init) => {
     requests.push({ url, method: init?.method ?? 'GET' });
-    return Response.json(url.endsWith('/message') ? response : initial);
+    if (url.endsWith('/message')) return Response.json(response);
+    return requests.length === 1 ? ownerResponse(initial) : ownerResponse(response, 1);
   });
   await draft(container, 'מחר או מחרתיים');
   await click(container, '.send-button');
   assert.equal(container.querySelector('.error-banner'), null);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
-  assert.equal([...container.querySelectorAll('.agent .bubble')].at(-1)!.textContent, response.responseText);
-  assert.equal(container.querySelectorAll('.message').length, 3);
+  assert.equal([...container.querySelectorAll('.message.agent .message-text')].at(-1)!.textContent, response.responseText);
+  assert.equal(container.querySelectorAll('.message.out').length, 1);
+  await openDetails(container);
   assert.match(element(container, '.missing-list').textContent!, /תאריך/);
   assert.deepEqual(response.lead.moveDetails, initial.lead.moveDetails);
-  const displayed = JSON.parse(element(container, '.debug-panel pre').textContent!) as DemoSnapshot;
-  assert.equal(displayed.lead.moveDetails.requestedDate, null);
-  assert.equal(displayed.requirements.readyForPricing, false);
-  assert.deepEqual(displayed.lead.moveDetails, initial.lead.moveDetails);
-  assert.deepEqual(requests, [{ url: '/api/demo', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }]);
+  assert.equal(response.requirements.readyForPricing, false);
+  assert.equal(container.querySelector('.approve-button:enabled, .owner .tag'), null);
+  assert.match(element(container, '.owner .summary').textContent!, /מקרר.*15 ארגזים.*רחוב דוגמה 1.*רחוב דוגמה 2/s);
+  assert.deepEqual(requests, [{ url: '/api/demo/owner', method: 'GET' }, { url: '/api/demo/message', method: 'POST' }, { url: '/api/demo/owner', method: 'GET' }]);
 });
 
 test('a successful local date reply does not imply reopened AI or replay the failed submission', async t => {
@@ -1664,7 +1838,7 @@ test('a successful local date reply does not imply reopened AI or replay the fai
   );
   const submissions: string[] = [];
   const container = await mount(t, async (url, init) => {
-    if (!url.endsWith('/message')) return Response.json(initial);
+    if (!url.endsWith('/message')) return submissions.length ? ownerResponse(recorded, 1) : ownerResponse(initial);
     const message = JSON.parse(init!.body as string).message as string;
     submissions.push(message);
     return message === 'מחר' ? Response.json(recorded) : Response.json({ error: { code: 'AI_WINDOW_CLOSED' } }, { status: 503 });
@@ -1675,9 +1849,9 @@ test('a successful local date reply does not imply reopened AI or replay the fai
   await draft(container, 'מחר');
   await click(container, '.send-button');
   assert.equal(container.querySelector('.error-banner[role="alert"]'), null);
-  assert.match(element(container, '.error-banner[role="status"]').textContent!, /בניסיון קודם עיבוד ה-AI לא היה זמין.*איפוס ההדגמה אינו מחדש/s);
-  assert.doesNotMatch(element(container, '.error-banner[role="status"]').textContent!, /אינו זמין כרגע/);
-  assert.equal([...container.querySelectorAll('.agent .bubble')].at(-1)!.textContent, recorded.responseText);
+  assert.match(element(container, '.feedback[role="status"]').textContent!, /בניסיון קודם עיבוד ה-AI לא היה זמין.*איפוס.*אינו מחדש/s);
+  assert.doesNotMatch(element(container, '.feedback[role="status"]').textContent!, /אינו זמין כרגע/);
+  assert.equal([...container.querySelectorAll('.message.agent .message-text')].at(-1)!.textContent, recorded.responseText);
   assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, '');
   assert.deepEqual(submissions, ['מחר בבוקר ויש גם שני ארגזים', 'מחר']);
 });

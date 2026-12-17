@@ -32,7 +32,7 @@ npm run demo:quote --workspace server
 
 `server/src/scripts/demoQuoteFixture.ts` binds to `127.0.0.1:3101`, serves `client/dist` and injects the exact synthetic messages in `quoteFixture.ts`. Date/photo/acceptance handlers also run normally. Other free-form messages may fail; this is a workflow fixture, not a language model. Rebuild after client edits before using it.
 
-For ordinary development, run `npm run dev:server` and `npm run dev:client` in separate terminals. Copy root `.env.example` to `.env` only when configuration overrides are needed. Startup, view switching and draft/example loading do not send extraction requests. The default AI gate is closed: setting `OPENAI_API_KEY` alone does not enable real extraction. Use the fixture for a complete no-provider walkthrough.
+For ordinary development, run `npm run dev:server` and `npm run dev:client` in separate terminals. Copy root `.env.example` to `.env` only when configuration overrides are needed. Startup, opening owner details and loading the example draft do not send extraction requests. The default AI gate is closed. Setting `OPENAI_API_KEY` alone does not enable real extraction. Use the fixture for a complete no-provider walkthrough.
 
 | Setting | Current behavior |
 | --- | --- |
@@ -64,33 +64,28 @@ Keep the existing ledger mount, permit, consumed reservations, expiry, credentia
 
 ### Offline demo walkthrough
 
-With the fixture server running at `http://127.0.0.1:3101`, send these synthetic messages in order as the agent asks for missing details:
+Open `http://127.0.0.1:3101` with the fixture server running. In **הלקוח**, choose **טעינת הודעה לדוגמה** to fill the first draft. Send each of the following synthetic messages separately and watch **בעל העסק** update after each turn.
 
 1. `צריך להעביר מקרר גדול, שידה קטנה וכ-15 ארגזים מרמת גן לתל אביב. האיסוף ברחוב הדגמה 11, קומה 2 בלי מעלית.`
 2. `הפריקה ברחוב הדגמה 22, קומה 1 בלי מעלית.`
 3. `8/11`, stored as `2026-11-08` against the fixture reference date `2026-10-07`.
 4. `אין לי כרגע`, answering the refrigerator photo request without restarting a loop.
 
-The engine produces a **₪950 partial subtotal**: refrigerator 425 + boxes 150 + pickup stairs 250 + dropoff stairs 125. Dresser transport/access and distance remain unpriced.
+The owner sees a **₪950 partial subtotal** covering the refrigerator (₪425), boxes (₪150), pickup stairs (₪250) and dropoff stairs (₪125). Dresser transport, access for the dresser and travel distance remain unpriced. The customer has no quote yet.
 
-Switch to **בעל העסק**, choose **השלם ואשר מחיר סופי**, enter **1200**, confirm whole-job scope/omitted costs and proceeding without the photo, then send the local demo quote. Switch to **לקוח** and choose **אישור ההצעה**. Both views show accepted **₪1,200** and pending coordination; the original **₪950** calculation stays separate. Reset clears the session after confirmation when meaningful progress exists. The requested date is not a reserved appointment.
+1. In **בעל העסק**, choose **בדיקה ואישור מחיר** and enter `1200` as the final price for this example.
+2. Confirm separately that the price covers the full move including omitted costs and that you agree to proceed without the refrigerator photo. Approve and send the quote.
+3. In **הלקוח**, review the **₪1,200** quote and explicitly accept it. The status reads **ההצעה אושרה · ממתינים לתיאום ידני**. The original ₪950 subtotal remains separate. No date or crew is reserved.
 
-### Guided interface and recovery
+To check a scope change on a separate run, send `סגור, רק שהפריקה עכשיו בקומה 4` after receiving the quote and before accepting it. The changed dropoff floor invalidates the previous quote and requires a fresh review.
 
-The public demonstration starts with **מה צריך להעביר?** and the customer conversation.
-**טעינת הודעה לדוגמה** fills an editable message draft only. It creates no structured lead,
-and processing starts only when the visitor deliberately submits the message. Structured
-collection leads to owner review and price approval, explicit customer acceptance and pending
-manual coordination. There is no visitor-facing prepared-lead loading action.
+### Two-panel interface and recovery
 
-The synthetic `POST /api/demo/owner/sample` route remains useful for automated tests and
-guarded verification. It does not invoke extraction or consume AI allowance; it is not an
-entry point offered by the public interface.
+Both roles belong to the same visitor. On desktop the Hebrew conversation sits on the right and owner updates on the left. On narrow screens the owner panel below the conversation shows the latest update and the review action when available. Choose **פרטים** to inspect move details and available owner actions. Closing the dialog returns to the same conversation.
 
-The progress guide derives its current step from the server's lead/quote state. The owner
-overview keeps workflow status, the relevant calculated or approved amount, missing information
-and next action together. Detailed confidence deductions and developer JSON are secondary,
-collapsed disclosures; the score remains an information-completeness measure.
+Loading the example changes only the editable draft. Processing starts when the visitor sends a message. The public interface never calls `POST /api/demo/owner/sample`. That synthetic route remains available to automated tests and guarded verification.
+
+The owner panel derives facts, outstanding questions and decisions from server state. The customer conversation shows only the customer projection. Pricing calculations, internal reasons and review tokens stay out of customer messages.
 
 Resetting a meaningful conversation requires confirmation.
 Session-expiration errors instead disable stale mutations and offer an explicit new session.
@@ -104,14 +99,10 @@ Resetting does not restore the shared allowance, and no automatic retry or provi
 introduced.
 
 Photo requests explain that upload is unavailable and offer the existing deterministic
-unavailable-photo reply. It preserves `NOT_AVAILABLE`; finalization still needs the owner's
-explicit missing-photo acknowledgement. **עצור אוטומציה לטיפול ידני** requires confirmation
-and stops automation for that lead. There is no owner chat/reply interface or resume action;
-continuation happens outside the demo. Starting another demonstration is a separate action.
-
-The local page uses Hebrew RTL metadata, an SVG favicon and secondary repository/portfolio
-links. Customer and owner layouts use desktop columns and return to a single column on narrow
-screens. Existing business rules, pricing, AI limits and deployment controls are unchanged.
+unavailable-photo reply. It preserves `NOT_AVAILABLE`. Finalization still needs the owner's
+explicit missing-photo acknowledgement. The owner can request more information when the server permits it.
+Confirming manual handoff stops automation for that lead. Further handling takes place outside the demo.
+There is no representative inbox or option to resume automation for that lead.
 
 ## Structured state and extraction
 
@@ -195,9 +186,14 @@ The server issues an opaque HttpOnly cookie, and state, reset and busy guards ar
 scoped to that cookie. Owner routes are demo roles within the same visitor session,
 not business-owner authentication. Tabs sharing cookies share a session. See
 [session limits, expiry and CSRF policy](DEPLOYMENT.md#temporary-demo-sessions).
-Switching views/actions refreshes snapshots, not a live subscription. This is not
-durable tenant storage or a distributed lock. Server-side rate and AI reservation
-controls now protect the HTTP demo; see [limits and monitoring](DEPLOYMENT.md#traffic-limits-and-ai-usage-cutoff).
+The client starts with one `GET /api/demo/owner` and uses its `customer` projection for the conversation.
+After a successful customer message, acceptance or reset, the client refreshes the owner snapshot
+before enabling owner actions. Owner mutations return both views together. If a refresh fails after
+a successful mutation, recovery reads the current state without resubmitting the mutation.
+Where supported, Web Locks serialize session reads and BroadcastChannel signals when another tab
+changes the lead or revision. A stale tab needs an explicit refresh. Server checks remain authoritative.
+There is no periodic polling. See [limits and monitoring](DEPLOYMENT.md#traffic-limits-and-ai-usage-cutoff)
+for server-side rate and AI reservation controls.
 The public demo uses Caddy HTTPS ingress and operator-controlled AI admission.
 Direct local mode ignores forwarding headers. The deployed Caddy mode uses
 only one dedicated header overwritten by Caddy, admitted from its exact configured
