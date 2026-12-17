@@ -146,7 +146,7 @@ export function recognizeIntents(text: string, proposals: readonly ConversationI
       } else if (veto.test(before) || veto.test(after)) {
         if (!retaining) keepItems.add(type);
         note(type, 'protect');
-      } else if (withdrawal && partial) {
+      } else if (withdrawal && partial && !/(?:^| )\S+ מתוך \S+$/u.test(before)) {
         ambiguousRemoval = true;
         note(type, 'protect');
       } else if (withdrawal && !/מעלית|תמונה/u.test(before)) {

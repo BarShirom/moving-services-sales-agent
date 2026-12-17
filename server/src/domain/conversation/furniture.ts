@@ -1,34 +1,17 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createMoveItem } from '../createMoveItem.js';
 import { formatCharacteristics } from '../formatCharacteristics.js';
 import { itemCharacteristicsSchema, type ItemCharacteristics } from '../furnitureTypes.js';
 import type { Lead, MoveItem } from '../lead.js';
 import type { NextQuestion } from '../requirements/types.js';
+import { REFRIGERATOR_SIZES } from '../extraction/patterns.js';
+import { byItem, colorOf, count, explicitQuantity, furniture, listUnits, type Mention } from './furnitureList.js';
 import { clausesOf, mentions } from './intentEvidence.js';
+import { byDescriptor } from './removal.js';
 import type { PossibleItem } from './targetedReply.js';
 import type { TurnSignals } from './turnSignals.js';
 
-type Mention = { before: string; noun: string; after: string };
-const furniture = ['bed', 'wardrobe', 'dresser', 'refrigerator', 'sofa'] as const;
-
-const counts = new Map<string, number>([
-  ['אחד', 1], ['אחת', 1], ['שני', 2], ['שתי', 2], ['שניים', 2], ['שתיים', 2],
-  ['שלושה', 3], ['שלוש', 3], ['שלש', 3], ['ארבע', 4], ['ארבעה', 4],
-  ['חמש', 5], ['חמישה', 5], ['שש', 6], ['שישה', 6], ['שבע', 7], ['שבעה', 7],
-  ['שמונה', 8], ['תשע', 9], ['תשעה', 9], ['עשר', 10], ['עשרה', 10],
-]);
-function count(word: string) {
-  return /^(?:[1-9]|1\d|20)$/u.test(word) ? Number(word) : counts.get(word);
-}
-
-// Attach a number only to its unit. No inference from a singular noun, ranges, or additions.
-function explicitQuantity({ before, noun, after }: Mention) {
-  if (!noun) return;
-  if (/(?:^|\s)(?:ועוד|עוד|לפחות|עד|תוספת|בערך|כמעט|בין|או|קומה|מספר|רחוב)(?:\s|$)/u.test(before) ||
-      /(?:^|\s)(?:נוספ|וחצי|או |עד )/u.test(after)) return;
-  const prefix = count(before.split(' ').at(-1)!.replace(/^ו-?/u, ''));
-  if (prefix && (prefix === 1 || /ים$|ות$/u.test(noun))) return prefix;
-  if (/^(?:(?:זוגית|יחיד|ילדים|קטן|רגיל|גדול) )?(?:אחד|אחת)(?: |$)/u.test(after)) return 1;
-}
+export { count, colorOf } from './furnitureList.js';
 
 function reconcileCount(item: MoveItem, prior: MoveItem | undefined, part: Mention, extra: ItemCharacteristics) {
   const total = explicitQuantity(part);
@@ -43,41 +26,14 @@ function reconcileCount(item: MoveItem, prior: MoveItem | undefined, part: Menti
 const unsafe = /(?:^|\s)(?:לא|אל|בלי|ללא|אם|אין|או|במקום|האם|להשאיר|להוציא|להסיר|תוציאו|תסירו)(?:\s|$)|[?？]/u;
 const correction = /(?:תיקון|מתקן|טעיתי|בעצם|התכוונתי|לא נכון|מעדכ[נת])/u;
 
-// Work on item-local spans rather than applying the last descriptor to every item.
-// A neighbouring noun closes the span even if that item has no characteristics of its own.
-function byItem(text: string, lastQuestion: NextQuestion | undefined, previous: Lead) {
-  const groups = new Map<PossibleItem, Mention[]>();
-  const clauses = clausesOf(text).map(s => s.replace(/\s+/gu, ' '));
-  let last: Mention | undefined;
-  for (const clause of clauses) {
-    const found = mentions(clause);
-    // A detached numerical qualifier can still describe the preceding unique object.
-    if (!found.length && last && /^(?:עם |של )?\S+ (?:דלתות|מושבים|מקומות)$/u.test(clause)) {
-      last.after = (last.after + ' ' + clause).trim();
-    }
-    last = undefined;
-    found.forEach(({ type, start, end }, i) => {
-      const before = clause.slice(found[i - 1]?.end ?? 0, start).trim();
-      const after = clause.slice(end, found[i + 1]?.start).trim();
-      const spans = groups.get(type) ?? [];
-      const span = { before, noun: clause.slice(start, end), after };
-      if (found.length === 1) last = span;
-      spans.push(span);
-      groups.set(type, spans);
-    });
-  }
-  const target = lastQuestion?.requirements.find(r => r.id === 'item.size')?.itemIndex;
-  if (target !== undefined && !groups.size && clauses.length === 1) {
-    const type = furniture.find(t => t === previous.moveDetails.items[target]?.type);
-    if (type) groups.set(type, [{ before: '', noun: '', after: clauses[0] }]);
-  }
-  return groups;
-}
-
 // Keep owner-only descriptors from a finite vocabulary. Never copy a whole message or
 // assume the orientation/units of an unlabelled pair such as a bed's 160×190.
 function characteristics(type: PossibleItem, after: string): ItemCharacteristics {
   const result: ItemCharacteristics = {};
+  // A location or a street name later in this span is not a color qualifier.
+  const descriptors = after.split(/(?:^| )ו?(?:להעביר|להוביל|בכתובת|ברחוב|ברח׳|מבית|מקומה|קומה|באיסוף|בפריקה)(?: |$)/u)[0];
+  const color = colorOf(descriptors, type);
+  if (color) result.color = color;
   if (type === 'bed') {
     if (/^(?:ה?זוגית|זוגיות)(?: |$)/u.test(after)) result.bedType = 'DOUBLE';
     if (/^(?:ה?יחיד|בודדת)(?: |$)/u.test(after)) result.bedType = 'SINGLE';
@@ -112,13 +68,13 @@ function combine(previous: ItemCharacteristics = {}, extra: ItemCharacteristics,
   return itemCharacteristicsSchema.parse(values);
 }
 
-function describe(item: MoveItem, details: ItemCharacteristics) {
+export function describe(item: MoveItem, details: ItemCharacteristics) {
   const description = formatCharacteristics(details);
   if (!description) return;
   // The existing four-door size band already records this exact fact. Duplicating
   // it in the free-text field disables the established singular pricing assumption.
   if (item.type === 'refrigerator' && item.sizeCategory === 'FOUR_DOOR' &&
-    details.doorCount === 4 && !details.notes && !item.description) {
+    details.doorCount === 4 && !details.notes && !details.color && !item.description) {
     item.characteristics = details;
     return;
   }
@@ -129,7 +85,117 @@ function describe(item: MoveItem, details: ItemCharacteristics) {
   item.description = prefix + description;
 }
 
-function affirmativeSofa({ before, noun, after }: Mention, included: boolean) {
+function fridgeSize(text: string) {
+  const size = text.match(/^ה?(קטנים|קטן|גדול(?:ים)?|רגיל(?:ים)?)(?: |$)/u)?.[1];
+  return size ? REFRIGERATOR_SIZES[size === 'קטנים' ? 'קטן' : size.replace(/ים$/u, '')] : undefined;
+}
+
+function variant(type: PossibleItem, after: string, quantity: number) {
+  const item = createMoveItem(type);
+  item.quantity = quantity;
+  const details = characteristics(type, after);
+  if (type === 'refrigerator') {
+    item.sizeCategory = details.doorCount === 4 ? 'FOUR_DOOR' : fridgeSize(after) ?? null;
+  }
+  describe(item, details);
+  return item;
+}
+
+function parseList(type: PossibleItem, parts: Mention[]) {
+  if (parts.some(({ before, after }) => unsafe.test(before + ' ' + after)
+    || /אולי|יתכן|בספק|כנראה|נשאר|נמכר|מכרתי|למסירה|במקום|תיקון|בעצם|התכוונתי/u.test(before + ' ' + after))) return;
+  const list = listUnits(parts);
+  if (!list) return;
+  const result = new Map<string, MoveItem>();
+  for (const { after, quantity } of list.units) {
+    const item = variant(type, after, quantity);
+    const key = JSON.stringify([item.sizeCategory, item.characteristics]);
+    if (list.units.length > 1 && !item.sizeCategory && !item.characteristics) return;
+    const same = result.get(key);
+    if (same) {
+      if (!list.total) return; // A repeated descriptor could be a restatement.
+      same.quantity = same.quantity! + quantity;
+    } else result.set(key, item);
+  }
+  return [...result.values()];
+}
+
+/** Resolve explicit list structure only. The caller owns inclusion and change decisions. */
+export function explicitInventory(text: string, type: PossibleItem): MoveItem[] | undefined {
+  return parseList(type, byItem(text).get(type) ?? []);
+}
+
+// An aggregate patch cannot describe a particular new unit. Restore the
+// pre-turn facts first, then accept only a clearly different extra unit or
+// a complete allocation of a previously bare, known quantity.
+function refineExisting(current: Lead, type: PossibleItem, old: MoveItem, merged: MoveItem, parts: Mention[], include: boolean) {
+  const items = current.moveDetails.items;
+  const at = items.indexOf(merged);
+  const part = parts[0];
+  if (include && parts.length === 1 && /(?:^| )עוד(?: אחת| אחד| 1)?$/u.test(part.before)) {
+    items[at] = structuredClone(old);
+    if (/(?:ים|ות)$/u.test(part.noun) || unsafe.test(part.before + ' ' + part.after)) return true;
+    const extra = variant(type, part.after, 1);
+    const distinct = (['color', 'bedType', 'doorCount', 'sofaShape', 'seatingCapacity'] as const)
+      .some(key => old.characteristics?.[key] && extra.characteristics?.[key] &&
+        old.characteristics[key] !== extra.characteristics[key]);
+    if (distinct || (old.sizeCategory && extra.sizeCategory && old.sizeCategory !== extra.sizeCategory)) items.push(extra);
+    return true;
+  }
+  if (!old.quantity || old.quantity < 2) return false;
+  const group = parseList(type, parts);
+  if (!group || group.length < 2) return false;
+  items[at] = structuredClone(old);
+  if (group.reduce((sum, row) => sum + row.quantity!, 0) !== old.quantity ||
+    !isDeepStrictEqual(old, { ...createMoveItem(type), quantity: old.quantity })) return true;
+  // Append the remaining units so unrelated deferred item indices stay stable.
+  const firstNew = items.length;
+  items[at] = group[0];
+  items.push(...group.slice(1));
+  const memory = current.conversation;
+  if (memory) memory.deferred = memory.deferred.flatMap(ref => ref.itemIndex === at
+    ? group.map((_, i) => i === 0 ? ref : { ...ref, itemIndex: firstNew + i - 1 }) : [ref]);
+  return true;
+}
+
+// Resolve a correction against the pre-turn rows. A pair of color swaps must
+// not match the result of the first edit. Reject conflicting or stale targets
+// before changing any row. Only bounded physical descriptors can be edited.
+function correctVariants(previous: Lead, rows: MoveItem[], type: PossibleItem, text: string) {
+  if (!correction.test(text) || unsafe.test(text) || /אולי|יתכן|כנראה|בספק/u.test(text)) return;
+  const indices = previous.moveDetails.items.flatMap((item, i) => item.type === type ? [i] : []);
+  if (indices.length !== rows.length) return;
+  const updates = new Map<MoveItem, { details: ItemCharacteristics; size?: string }>();
+  const fragments = clausesOf(text).flatMap(c => c.split(/\s+ו(?=ה|שידה|ארון|מקרר|מיט[הת])/u));
+  let subject: PossibleItem | undefined;
+  for (const fragment of fragments) {
+    const value = fragment.replace(/\s+/gu, ' ').replace(/^(?:ו?(?:תיקון|בעצם|טעיתי|רק|מתקן|מעדכן) )+/u, '').replace(/^ו/u, '');
+    const nouns = mentions(value);
+    if (nouns.length) subject = nouns[0].type;
+    if (subject !== type || (!nouns.length && !value.startsWith('ה'))) continue;
+    const match = /^(.+?) (?:(?:היא|הוא|בעצם|עכשיו|בצבע|בגודל|עם|של) )*(\S+ דלתות|דלת אחת|\S+)$/u.exec(value);
+    if (!match || nouns.length > 1) return;
+    const [, reference, replacement] = match;
+    const index = byDescriptor(previous, type, reference, indices);
+    if (index === undefined) return;
+    const item = rows[indices.indexOf(index)];
+    const details = characteristics(type, replacement);
+    const size = type === 'refrigerator' ? fridgeSize(replacement) : undefined;
+    if (!details.color && !details.doorCount && !details.bedType && !size) return;
+    if (updates.has(item) || (size && item.characteristics?.doorCount === 4)) return;
+    updates.set(item, { details, size });
+  }
+  for (const [item, { details, size }] of updates) {
+    if (size) item.sizeCategory = size;
+    if (item.type === 'refrigerator' && details.doorCount) {
+      if (details.doorCount === 4) item.sizeCategory = 'FOUR_DOOR';
+      else if (item.sizeCategory === 'FOUR_DOOR') item.sizeCategory = null;
+    }
+    describe(item, combine(item.characteristics, details, true));
+  }
+}
+
+function affirmativeManual({ before, noun, after }: Mention, included: boolean) {
   if (!noun || unsafe.test(before + ' ' + after) ||
     /אולי|ייתכן|כנראה|יש מצב|מתלבט|בספק|לזרוק|לפנות|נמכר|מכרתי|נשאר|למסירה|חושב/u.test(before + ' ' + after)) return false;
   return included || !before || /(?:לוקחים|יש לי|יש גם|כולל|הובלת|הובלה של)/u.test(before)
@@ -153,13 +219,39 @@ export function enrichFurniture(previous: Lead, current: Lead, text: string, sig
       delete memory.possibleCharacteristics[type];
       if (!Object.keys(memory.possibleCharacteristics).length) delete memory.possibleCharacteristics;
     }
-    if (rows.length > 1 || action === 'protect' || action === 'exclude' || signals.ambiguousRemoval) continue;
+    if (action === 'protect' || action === 'exclude' || signals.ambiguousRemoval) continue;
+    const decision = previous.conversation?.removalScope;
+    if (decision && old && (!decision.types.length || decision.types.includes(type))) continue;
+    if (rows.length > 1) {
+      if (!tentative && action !== 'possible' && parts.length) correctVariants(previous, rows, type, text);
+      continue;
+    }
+    if (old && rows[0] && !tentative && action !== 'possible'
+      && refineExisting(current, type, old, rows[0], parts, action === 'include')) continue;
+    // Only a new inventory group can be expanded here. Never clone a model's
+    // group-level size, dimensions, photo or service claims onto individual units.
+    if (!old && !tentative && !saved && action !== 'possible' && !previous.conversation?.possibleItems.includes(type)) {
+      const group = parseList(type, parts);
+      if (group) {
+        const items = current.moveDetails.items;
+        if (!rows.length) items.push(...group);
+        else if (group.length > 1) items.splice(items.indexOf(rows[0]), 1, ...group);
+        else {
+          const [total] = group;
+          rows[0].quantity = total.quantity;
+          // A proposed band for a partly described group cannot apply to all units.
+          if (type === 'refrigerator') rows[0].sizeCategory = total.sizeCategory;
+          if (total.characteristics) describe(rows[0], total.characteristics);
+        }
+        continue;
+      }
+    }
     const part = parts[0];
-    if (!rows.length && !tentative && type === 'sofa' && !old && parts.length === 1 && action !== 'possible'
-      && affirmativeSofa(part, action === 'include') && !previous.conversation?.possibleItems.includes(type)) {
-      const sofa = createMoveItem(type);
-      current.moveDetails.items.push(sofa);
-      rows.push(sofa);
+    if (!rows.length && !tentative && (type === 'sofa' || type === 'chair') && !old && parts.length === 1 && action !== 'possible'
+      && affirmativeManual(part, action === 'include') && !previous.conversation?.possibleItems.includes(type)) {
+      const manual = createMoveItem(type);
+      current.moveDetails.items.push(manual);
+      rows.push(manual);
     }
     const item = rows[0];
     if (saved && item && !old) describe(item, saved);

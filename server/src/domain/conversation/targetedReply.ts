@@ -4,16 +4,18 @@ import type { ExtractionResult } from '../extraction/types.js';
 import { REFRIGERATOR_SIZES } from '../extraction/patterns.js';
 import { extractDateReply } from './dateReply.js';
 import { applyUnavailablePhotoReply } from './photoReply.js';
+import { contextualSelection, currentScope, type RemovalScope } from './removal.js';
 import { namedTarget } from './intents.js';
 import type { ItemType } from '../itemTypes.js';
 
 type Ref = NextQuestion['requirements'][number];
-export type PossibleItem = ItemType | 'television' | 'sofa';
+export type PossibleItem = ItemType | 'television' | 'sofa' | 'chair';
 export type Reply = {
   extraction: ExtractionResult;
   declinedCategory?: boolean;
   changeAnswer?: boolean;
   removalTarget?: PossibleItem;
+  removalSelection?: RemovalScope['targets'];
   unavailablePhoto?: number;
   inclusion?: { type: PossibleItem; confirmed: boolean };
 };
@@ -45,11 +47,19 @@ export function targetedReply(
   const ref = question.requirements[0];
   if (pending?.kind === 'change' && question.text === pending.text && ref.id === 'item.inclusion'
     && lead.conversation?.pendingChange) {
-    if (answer !== undefined) return { extraction: {}, changeAnswer: answer };
-    const target = namedTarget(value);
-    if (target && lead.conversation.pendingChange.kind === 'clarify') {
-      return { extraction: {}, removalTarget: target };
+    const { pendingChange: change, removalScope: scope } = lead.conversation;
+    if (change.kind === 'clarify' || change.kind === 'remove') {
+      if (!scope || scope.confirmationId !== question.confirmationId || !currentScope(lead, scope)) {
+        return answer === undefined ? undefined : { extraction: {} };
+      }
+      if (answer === true && change.kind === 'clarify') return { extraction: {} };
+      const selection = contextualSelection(lead, scope, value);
+      if (selection === 'keep') return { extraction: {}, changeAnswer: false };
+      if (selection) return { extraction: {}, removalSelection: selection };
+      const target = namedTarget(value);
+      if (target && change.kind === 'clarify' && !scope.types.length) return { extraction: {}, removalTarget: target };
     }
+    if (answer !== undefined) return { extraction: {}, changeAnswer: answer };
   }
   if (!['READY_FOR_PRICING', 'COLLECTING_INFORMATION', 'AWAITING_REVIEW'].includes(lead.status)) return;
   if (pending?.kind === 'inclusion' && question.text === pending.text && ref.id === 'item.inclusion'

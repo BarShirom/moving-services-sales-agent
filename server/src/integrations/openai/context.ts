@@ -33,7 +33,7 @@ export function buildExtractionContext({ lead, text, lastQuestion, referenceDate
     pendingItems: INTENT_ITEMS.filter(type => lead.conversation?.possibleItems.some(item => item === type)),
     recentMessages,
     historyOmitted: lead.messages.length !== recentMessages.length,
-    lastQuestion: lastQuestion ? structuredClone(lastQuestion) : null,
+    lastQuestion: lastQuestion ? { text: lastQuestion.text, requirements: structuredClone(lastQuestion.requirements) } : null,
     latestCustomerMessage: text,
     // No implicit clock or record timestamps. Only the application-supplied calendar reference.
     referenceDate: referenceDate ?? null,

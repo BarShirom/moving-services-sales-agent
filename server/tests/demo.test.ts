@@ -74,6 +74,8 @@ for (const [failure, status, code] of [
   [new AIWindowError('budget_exhausted'), 503, 'AI_WINDOW_CLOSED'],
   [new ProtectionError('AI_BUDGET_EXHAUSTED', 429, 86400), 429, 'AI_BUDGET_EXHAUSTED'],
   [new AIExtractionError('REQUEST_FAILED', 'private diagnostic'), 502, 'EXTRACTION_FAILED'],
+  [new AIExtractionError('INVALID_EXTRACTION', 'private diagnostic'), 502, 'EXTRACTION_FAILED'],
+  [new AIExtractionError('MISSING_API_KEY', 'private diagnostic'), 503, 'AI_NOT_CONFIGURED'],
 ] as const) {
   test(`HTTP ${code} preserves the approved quote, price, owner history and all conversation state`, async t => {
     let calls = 0;
@@ -95,11 +97,46 @@ for (const [failure, status, code] of [
     const body = await response.json() as { error: { code: string; message: string } };
     assert.equal(body.error.code, code);
     assert.doesNotMatch(body.error.message, /private|\.env|OpenAI/);
+    assert.match(body.error.message, /לדבר עם נציג/);
+    if (failure instanceof AIWindowError || failure instanceof ProtectionError) {
+      assert.match(body.error.message, /מכסת.*מוצתה/);
+      assert.doesNotMatch(body.error.message, /מחר|שוב/);
+    }
     assert.deepEqual(session.state, before);
     assert.equal(session.busy, false);
     assert.equal(calls, 1);
   });
 }
+
+test('temporary window capacity preserves the public error code without claiming exhaustion or closure', async t => {
+  for (const reason of ['busy', 'rate_limited'] as const) {
+    const api = await demo(t, () => { throw new AIWindowError(reason); });
+    const response = await api.post('message', { message: 'אשמח לקבל הצעה להובלה' });
+    assert.equal(response.status, 503);
+    const body = await response.json() as { error: { code: string; message: string } };
+    assert.equal(body.error.code, 'AI_WINDOW_CLOSED');
+    assert.match(body.error.message, /עמוס.*ההודעה לא עובדה/);
+    assert.doesNotMatch(body.error.message, /סגור|תקציב|מכסה/);
+  }
+});
+
+test('disabled processing suggests a supported explicit local handoff, without sending anything to a representative', async t => {
+  let calls = 0;
+  const api = await demo(t, () => { calls++; throw new AIWindowError('disabled'); });
+  const before = await (await api.get()).json();
+  const response = await api.post('message', { message: 'האם אפשר לקבל הצעה?' });
+  assert.equal(response.status, 503);
+  const body = await response.json() as { error: { code: string; message: string } };
+  assert.match(body.error.message, /סגור.*לדבר עם נציג.*אין שליחה לנציג/);
+  assert.deepEqual(await (await api.get()).json(), before);
+  const result = await api.post('message', { message: 'לדבר עם נציג' });
+  assert.equal(result.status, 200);
+  const handoff = await result.json() as DemoSnapshot;
+  assert.equal(handoff.lead.status, 'HUMAN_HANDOFF');
+  assert.match(handoff.responseText, /אינם נשלחים לנציג/);
+  assert.equal(handoff.lead.messages.length, 2);
+  assert.equal(calls, 1);
+});
 
 test('demo initializes from requirements and reports the product identity in health', async t => {
   const api = await demo(t, () => { assert.fail('GET must not call extraction'); });
@@ -394,4 +431,30 @@ test('HTTP demo persists a compound photo alternative and all three dimension qu
   assert.equal(completed.lead.messages.at(-1)?.text, completed.responseText);
   assert.match(completed.responseText, /בדיקה ותמחור/);
   assert.deepEqual(await (await api.get()).json(), completed);
+});
+
+test('HTTP binds removal to the displayed question across tabs and rejects stale, missing or replayed answers', async t => {
+  let calls = 0;
+  const api = await demo(t, () => ++calls === 1 ? { moveDetails: { items: [{ type: 'dresser', quantity: 2 }] } } : {});
+  async function send(message: string, confirmationId?: string) {
+    const response = await api.post('message', { message, confirmationId });
+    assert.equal(response.status, 200);
+    return await response.json() as DemoSnapshot;
+  }
+  await send('יש לי שידה אדומה ושידה צהובה');
+  const open = await send('תסירו את השידה');
+  const first = await send('הראשונה', open.nextQuestion!.confirmationId);
+  const second = await send('השנייה', first.nextQuestion!.confirmationId);
+  assert.match(second.nextQuestion!.text, /הצהובה/u);
+  for (const confirmationId of [undefined, open.nextQuestion!.confirmationId, first.nextQuestion!.confirmationId]) {
+    const conflict = await api.post('message', { message: 'כן', confirmationId });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await (await api.get()).json(), second);
+  }
+  const token = second.nextQuestion!.confirmationId;
+  const completed = await send('כן', token);
+  assert.deepEqual(completed.lead.moveDetails.items.map(i => i.description), ['אדומה']);
+  assert.equal((await api.post('message', { message: 'כן', confirmationId: token })).status, 409);
+  assert.deepEqual(await (await api.get()).json(), completed);
+  assert.equal(calls, 2);
 });

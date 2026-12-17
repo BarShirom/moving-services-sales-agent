@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { OwnerView } from './OwnerView';
 import { CustomerQuoteOverview } from './QuoteOverview';
 import { useDemoSession } from './useDemoSession';
+import { closedFallback } from './api';
 import { statusLabel } from './leadPresentation';
 
 const example = 'צריך להעביר מקרר גדול, שידה קטנה וכ-15 ארגזים מרמת גן לתל אביב. האיסוף ברחוב הדגמה 11, קומה 2 בלי מעלית.';
@@ -25,6 +26,7 @@ function guidance(session: Session) {
   const { customer: { lead, quote, nextQuestion }, actions } = owner;
   if (lead.status === 'HUMAN_HANDOFF') return { text: 'המשך הטיפול ידני מחוץ להדגמה.', short: 'טיפול ידני' };
   if (lead.status === 'LOST') return { text: 'הפנייה נסגרה.', short: 'הפנייה נסגרה' };
+  if (lead.conversation?.pendingChange?.kind === 'clarify') return { text: 'ממתינים להבהרה מה להסיר מהרשימה.', short: 'בירור פריטים' };
   if (lead.conversation?.pendingChange) return { text: 'ממתינים לאישור השינוי מהלקוח.', short: 'בירור שינוי' };
   if (lead.status === 'WON' && quote?.status === 'ACCEPTED') {
     return { text: 'ההצעה אושרה. נותר לתאם את ההובלה.', short: 'לתיאום ידני' };
@@ -65,7 +67,9 @@ function Feedback({ session }: { session: Session }) {
     notice,
     reconnect,
   } = session;
-  const closed = ['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED'].includes(errorCode);
+  // Current recovery text already explains whether processing is closed,
+  // unavailable or briefly busy. A generic heading is only for legacy errors.
+  const showClosedHeading = error === closedFallback;
   return (
     <>
       {notice && (
@@ -81,7 +85,7 @@ function Feedback({ session }: { session: Session }) {
               <p>השיחה וההצעה הקודמות אינן פעילות. טיוטה שלא נשלחה נשמרה.</p>
             </>
           )}
-          {closed && <strong>עיבוד ה-AI סגור</strong>}
+          {showClosedHeading && <strong>עיבוד ה-AI סגור</strong>}
           {errorCode !== 'SESSION_EXPIRED' && error && <p>{error}</p>}
           {failedSend && <p>הטיוטה נשמרה ולא נשלחה שוב אוטומטית.</p>}
           {needsRefresh && <p>יש לרענן את השיחה לפני שממשיכים. שום פעולה לא תישלח שוב.</p>}

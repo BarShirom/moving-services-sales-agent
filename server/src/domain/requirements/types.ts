@@ -32,6 +32,8 @@ export interface RequirementContext {
 
 export interface NextQuestion {
   text: string;
+  // Issued for the particular pending inventory decision shown to the customer.
+  confirmationId?: string;
   requirements: Pick<RequirementResult, 'id' | 'itemIndex'>[];
 }
 

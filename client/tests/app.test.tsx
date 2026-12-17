@@ -7,6 +7,7 @@ import { createMoveItem } from '../../server/src/domain/createMoveItem';
 import { createLead } from '../../server/src/domain/createLead';
 import { evaluateRequirements } from '../../server/src/domain/requirements/evaluateRequirements';
 import type { DemoSnapshot } from '../src/api';
+import { messageRecovery } from '../../server/src/demo/messageRecovery';
 import { quoteDemoMessages, quoteFixtureExtractor } from '../../server/src/demo/quoteFixture';
 import { processCustomerMessageWithExtractor } from '../../server/src/domain/conversation/processCustomerMessage';
 import {
@@ -197,6 +198,43 @@ test('send errors retain both the draft and conversation, and allow retry', asyn
   assert.equal(container.querySelector('[role="alert"]'), null);
   assert.equal(element<HTMLTextAreaElement>(container, 'textarea').value, '');
 });
+
+for (const code of ['EXTRACTION_FAILED', 'AI_WINDOW_CLOSED'] as const) {
+  test('invalid output restores the trusted decision without re-sending or changing the transcript • ' + code, async t => {
+    const sample = sampleOwnerState();
+    const result = await processCustomerMessageWithExtractor(sample.customer.lead, 'לא צריך להעביר את המקרר', {
+      lastQuestion: sample.customer.nextQuestion ?? undefined, extractor: () => ({}),
+    });
+    const held = acceptCustomerResult(sample, result);
+    const question = held.customer.nextQuestion!;
+    const feedback = messageRecovery(held.customer)[code].invalid;
+    let posts = 0;
+    const container = await mount(t, async (url, init) => {
+      if (!url.endsWith('/message')) return Response.json(ownerSnapshot(held));
+      posts++;
+      assert.ok(!Object.hasOwn(JSON.parse(String(init?.body)), 'recoveryState'));
+      const message = posts === 1 ? feedback : feedback + ' untrusted provider detail';
+      return Response.json({ error: { code, message } }, { status: code === 'EXTRACTION_FAILED' ? 502 : 503 });
+    });
+    const transcript = () => Array.from(container.querySelectorAll('.message-text'), node => node.textContent);
+    const prior = transcript();
+    assert.ok(prior.at(-1)?.includes(question.text));
+    const text = 'ביררתי והאיסוף מקומה 7';
+    await draft(container, text);
+    await click(container, '.send-button');
+    const alert = element(container, '[role="alert"]').textContent!;
+    assert.match(alert, /לא הצלחתי לוודא.*לא שיניתי.*הטיוטה נשמרה/);
+    assert.ok(alert.includes(question.text));
+    assert.equal(alert.includes('סגור'), code === 'AI_WINDOW_CLOSED');
+    assert.doesNotMatch(alert, /EXTRACTION_FAILED|AI_WINDOW_CLOSED/);
+    assert.equal(posts, 1);
+    assert.equal(element<HTMLTextAreaElement>(container, '#customer-message').value, text);
+    assert.deepEqual(transcript(), prior);
+    await click(container, '.send-button');
+    assert.equal(posts, 2);
+    assert.doesNotMatch(element(container, '[role="alert"]').textContent!, /untrusted|provider|לא הצלחתי לוודא/);
+  });
+}
 
 test('reset keeps the existing draft while pending, then clears chat and draft on success', async t => {
   const request = deferred();

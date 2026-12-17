@@ -18,6 +18,10 @@ Use [] if absent. Return at most ${MAX_INTENTS} entries, once per kind and item.
 must be a short exact contiguous quote from latestCustomerMessage (up to ${MAX_EVIDENCE_CHARS} characters
 on one line), including the relevant negation or uncertainty. Never write a reply or explanation.
 An intent is a proposal only. Never report an action taken or invent a service, fee or commitment.
+Copy evidence character for character, including original spaces and punctuation inside the span.
+Never expand a reference with a noun from history, normalize spelling or insert an inferred action.
+When a reply names only a color or position, its literal words are the only available evidence.
+Omit a proposal if there is no exact, unambiguous span. Never choose an inventory row or generate IDs.
 Keep the item and its qualifier together in evidence, even across punctuation. Do not extend
 uncertainty to unrelated clauses. A promise to send details later is a defer intent, not a
 completed field. Preserve independent facts from the same turn. Include the specific service
@@ -57,6 +61,9 @@ Update the existing sole matching type; do not re-create its known attributes or
 refrigerator with boxes. Ambiguity between multiple existing items of the SAME type does not
 prevent extracting other DIFFERENT types mentioned clearly in the same message.
 If multiple existing items share a type, do not guess which one the customer means: omit that type's update.
+For newly listed distinct units of the same type return one type entry with their explicit total.
+Use {action:"keep"} for fields that differ between units. The server associates distinguishing words with individual units.
+Do not use a requested removal or its count as a corrected inventory total.
 
 QUANTITIES: distinguish an approximate stated total from an additional count.
 Do not infer quantity=1 from a singular noun. A stated total must be a positive integer.

@@ -229,6 +229,8 @@ for (const failure of ['provider', 'validation'] as const) {
     const error = await failed.json() as { error: { code: string; message: string } };
     assert.equal(error.error.code, 'EXTRACTION_FAILED');
     assert.doesNotMatch(error.error.message, /private|25:99|provider/);
+    assert.match(error.error.message, failure === 'validation' ? /לא הצלחתי לוודא.*לא שיניתי.*נפרדת/ : /שירות עיבוד ההודעות.*מאוחר יותר/);
+    assert.doesNotMatch(error.error.message, /סגור|מכסה/);
     assert.equal(calls, 1, 'One explicit submission must not retry its transport');
     assert.equal(window.processingFailureClosesWindow, false);
     assert.equal(diagnostics.length, 1);

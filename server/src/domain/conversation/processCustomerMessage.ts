@@ -42,8 +42,8 @@ function applyCustomerExtraction(
   // The merge copies move facts. Keep dialogue memory independent for before/after comparisons.
   if (lead.conversation) merged.lead.conversation = structuredClone(lead.conversation);
   if (reply.unavailablePhoto !== undefined) merged.lead.moveDetails.items[reply.unavailablePhoto].photoStatus = 'NOT_AVAILABLE';
-  const inventory = updateInventory(lead, merged.lead, signals, reply);
-  enrichFurniture(lead, merged.lead, text, signals, lastQuestion);
+  const inventory = updateInventory(lead, merged.lead, signals, reply, text);
+  if (!reply.removalSelection && reply.changeAnswer === undefined) enrichFurniture(lead, merged.lead, text, signals, lastQuestion);
   const timestamp = new Date().toISOString();
   const withMessage: Lead = {
     ...merged.lead,

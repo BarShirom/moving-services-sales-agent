@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { pricingRules } from './pricingRules.js';
 import { itemCharacteristicsSchema } from '../furnitureTypes.js';
-import type { Lead } from '../lead.js';
+import { formatCharacteristics } from '../formatCharacteristics.js';
+import type { Lead, MoveItem } from '../lead.js';
 import { ITEM_TYPES } from '../itemTypes.js';
 import { getItemPricingPolicy } from './itemPricingPolicy.js';
 import type { PricingContext, PricingEvaluation, PricingInput } from './types.js';
@@ -53,6 +54,16 @@ export const pricingInputSchema = z.object({
   }).strict(),
 }).strict();
 
+// A color is a validated display attribute. It adds no new uncertainty about
+// quantity. Keep excluding all free-text descriptions and other review notes.
+function singularDescription(item: MoveItem) {
+  if (item.description === null) return true;
+  const details = item.characteristics;
+  if (!details?.color || item.description !== formatCharacteristics(details)) return false;
+  const fourDoor = item.type === 'refrigerator' && item.sizeCategory === 'FOUR_DOOR' && details.doorCount === 4;
+  return Object.keys(details).every(key => key === 'color' || (fourDoor && key === 'doorCount'));
+}
+
 /** Normalize unique singular items for pricing without overwriting customer facts. */
 export function buildPricingInput(lead: Lead, context: PricingContext = {}): PricingInput {
   const input = pricingInputSchema.parse({ leadId: lead.id, moveDetails: lead.moveDetails, context });
@@ -64,7 +75,7 @@ export function buildPricingInput(lead: Lead, context: PricingContext = {}): Pri
       const key = getItemPricingPolicy(type)?.singularQuantityAssumption;
       if (key === null || key === undefined) continue;
       const matches = items.filter(item => item.type === type);
-      if (matches.length === 1 && matches[0].quantity === null && matches[0].description === null) {
+      if (matches.length === 1 && matches[0].quantity === null && singularDescription(matches[0])) {
         matches[0].quantity = 1;
         input.assumptions[key].push(items.indexOf(matches[0]));
       }

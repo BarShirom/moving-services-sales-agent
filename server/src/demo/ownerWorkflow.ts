@@ -2,6 +2,7 @@ import { demoRouteDistance } from './distanceAdapter.js';
 import { randomUUID } from 'node:crypto';
 import { createLead } from '../domain/createLead.js';
 import { createMoveItem } from '../domain/createMoveItem.js';
+import { definiteItem, plural, singular } from '../domain/itemDisplay.js';
 import { evaluateRequirements } from '../domain/requirements/evaluateRequirements.js';
 import { buildConversationResponse, handoffText } from '../domain/conversation/buildConversationResponse.js';
 import { hasConversationRequest, recognizeIntents } from '../domain/conversation/intents.js';
@@ -40,8 +41,17 @@ function invalidateSentQuote(state: OwnerDemoState): void {
 }
 function unresolvedDetails(state: OwnerDemoState): string[] {
   const conversation = state.customer.lead.conversation;
-  const names: Record<string, string> = { refrigerator: 'מקרר', box: 'ארגזים', wardrobe: 'ארון', dresser: 'שידה', bed: 'מיטה', washing_machine: 'מכונת כביסה', television: 'טלוויזיה', sofa: 'ספה' };
-  const itemName = (index?: number) => index === undefined ? 'ההובלה' : names[state.customer.lead.moveDetails.items[index]?.type ?? ''] ?? `פריט ${index + 1}`;
+  const { items } = state.customer.lead.moveDetails;
+  const itemName = (index?: number) => {
+    if (index === undefined) return 'ההובלה';
+    const row = items[index];
+    const fallback = `פריט ${index + 1}`;
+    if (!row?.type || !Object.hasOwn(singular, row.type)) return fallback;
+    const type = row.type as keyof typeof singular;
+    // Distinct pending details must not collapse in the Set below.
+    if (items.some((other, i) => i !== index && other.type === type)) return definiteItem(row, fallback) + ' (' + fallback + ')';
+    return type === 'box' || (row.quantity ?? 1) > 1 ? plural[type] : singular[type];
+  };
   const titles: Record<string, string> = {
     'item.support': 'תמחור ההובלה דורש החלטת בעל העסק', 'item.photo': 'תמונה לא התקבלה',
     'item.size': 'מידות או גודל נשארו להשלמה', 'item.width': 'מידות נשארו להשלמה', 'item.height': 'מידות נשארו להשלמה', 'item.depth': 'מידות נשארו להשלמה',

@@ -1,21 +1,13 @@
 import type { DemoSnapshot } from './api';
 import { Icon, ItemIcon } from './Icon';
-import { describedItem, itemLabel } from './leadPresentation';
-import { sizeLabels } from './displayFormatting';
+import { shortItem } from './leadPresentation';
+
+export { shortItem };
 
 type Move = DemoSnapshot['lead']['moveDetails'];
 
 export function localDate(date: string) {
   return date.split('-').reverse().join('/');
-}
-
-export function shortItem(items: Move['items'], index: number) {
-  const { type, sizeCategory, quantity, description } = items[index];
-  const name = itemLabel(items, index);
-  const size = sizeCategory && sizeLabels[sizeCategory];
-  const feminine = ['bed', 'washing_machine', 'dresser'].includes(type ?? '');
-  const adjective = size && feminine && sizeCategory !== 'FOUR_DOOR' ? size + 'ה' : size;
-  return [quantity && (quantity !== 1 || type === 'box') ? quantity : '', describedItem(name, description), adjective].filter(Boolean).join(' ');
 }
 
 function Stop({ point, pickup }: { point: Move['pickup']; pickup?: boolean }) {

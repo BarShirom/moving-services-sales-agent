@@ -1,4 +1,5 @@
 import { acknowledgeEvent, type ConversationEvent } from './conversationEvents.js';
+import { plural } from '../itemDisplay.js';
 import { itemLabel, names } from './inventory.js';
 import type { Lead } from '../lead.js';
 import type { RequirementEvaluation } from '../requirements/types.js';
@@ -25,9 +26,11 @@ export function appliedChanges(previous: Lead | undefined, lead: Lead, events: C
     for (const [index, item] of lead.moveDetails.items.entries()) {
       const old = previous.moveDetails.items[index];
       if (!item.type) continue;
-      if (!previous.moveDetails.items.some(row => row.type === item.type)) {
+      if (!old || !previous.moveDetails.items.some(row => row.type === item.type)) {
         if (item.type === 'box' && item.quantity) added.push(item.quantity === 1 ? 'ארגז אחד' : item.quantity + ' ארגזים');
-        else added.push('את ' + itemLabel(lead, index));
+        else if (item.quantity && item.quantity > 1 && Object.hasOwn(plural, item.type)) {
+          added.push(item.quantity + ' ' + plural[item.type as keyof typeof plural]);
+        } else added.push('את ' + itemLabel(lead, index));
       } else if (old?.type === item.type && item.description && old.description !== item.description) {
         pieces.push('עדכנתי את תיאור ' + itemLabel(lead, index) + ' (' + item.description + ')');
       }

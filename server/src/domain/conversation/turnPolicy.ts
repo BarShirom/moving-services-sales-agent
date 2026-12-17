@@ -1,3 +1,4 @@
+import { currentScope, removalScope, type RemovalScope } from './removal.js';
 import { changeQuestion, names, type PendingChange } from './inventory.js';
 import type { Lead } from '../lead.js';
 import { selectNextQuestion } from '../requirements/nextQuestion.js';
@@ -29,6 +30,7 @@ export interface ConversationState {
   callbackRequested?: boolean;
   cancellationRequested?: boolean;
   pendingChange?: PendingChange;
+  removalScope?: RemovalScope;
 }
 
 function retryQuestion(lead: Lead, first: Ref, original: string): string {
@@ -134,8 +136,17 @@ export function planTurn(
   }
   const candidates = memory.possibleItems.filter(type => !memory.deferredItems.includes(type));
   if (memory.pendingChange) {
+    const scope = memory.removalScope;
+    if (memory.pendingChange.kind === 'remove' || memory.pendingChange.kind === 'clarify') {
+      // Reissue each challenge for the final, enriched inventory. Any intervening
+      // change discards the selection so an old answer cannot follow a shifted row.
+      const valid = scope && currentScope(lead, scope);
+      if (!valid) memory.pendingChange = { kind: 'clarify' };
+      memory.removalScope = removalScope(lead, scope?.types ?? [], valid ? scope.targets : []);
+    }
     const question = changeQuestion(memory.pendingChange, lead);
     next = { text: question, requirements: [{ id: 'item.inclusion' }] };
+    if (memory.removalScope) next.confirmationId = memory.removalScope.confirmationId;
     memory.followUp = { kind: 'change', text: question };
   } else if (memory.possibleItems.length && (!next || next.requirements[0]?.id === 'items')) {
     next = null;

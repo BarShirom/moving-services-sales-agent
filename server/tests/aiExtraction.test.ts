@@ -140,6 +140,75 @@ test('intent evidence must be literal, meaningful, unique per kind/target and pr
   assert.deepEqual(lead, before);
 });
 
+test('literal Hebrew evidence preserves exact punctuation, marks, spacing and partial spans', () => {
+  const lead = createLead();
+  const samples = [
+    ['אז… רק את הצר!', 'רק את הצר'],
+    ['בבקשה, את זה שבממ״ד.', 'בבקשה, את זה שבממ״ד.'],
+    ['את הארון הדו־דלתי?', 'הדו־דלתי?'],
+    ['בלי האָרון, תודה', 'בלי האָרון'],
+    ['רק  את הצר', 'רק  את הצר'],
+    ['בבקשה\u00a0להסיר אותו', 'בבקשה\u00a0להסיר'],
+    ['\u200fרק את הצר\nתודה!', 'את הצר'],
+  ];
+  for (const [text, evidence] of samples) {
+    const data = empty();
+    data.intents = [{ kind: 'remove', item: 'wardrobe', evidence }];
+    assert.deepEqual(convertAIExtraction(data, lead, { text }), { intents: data.intents });
+  }
+});
+
+test('paraphrases, normalization, fabricated punctuation and unsafe literal characters fail latest_message_span', () => {
+  const lead = createLead();
+  const samples = [
+    ['paraphrase', 'בבקשה בלי הארון הצר', 'להסיר את הארון הצר'],
+    ['expanded reference', 'רק את הצר', 'רק את הארון הצר'],
+    ['joined fragments', 'בלי הארון, בעצם רק הצר', 'בלי הארון הצר'],
+    ['different quotes', 'את זה שבממ״ד', 'את זה שבממ"ד'],
+    ['changed hyphen', 'את הארון הדו־דלתי', 'הדו-דלתי'],
+    ['added punctuation', 'רק את הצר', 'רק את הצר!'],
+    ['removed punctuation', 'רק, בבקשה, את הצר', 'רק בבקשה את הצר'],
+    ['stripped vowel', 'בלי האָרון', 'בלי הארון'],
+    ['canonical decomposition', 'בלי ה\uFB2Aני', 'בלי הש\u05C1ני'],
+    ['collapsed spaces', 'רק  את הצר', 'רק את הצר'],
+    ['substituted nonbreaking space', 'רק\u00a0את הצר', 'רק את הצר'],
+    ['literal leading space', 'רק את הצר', ' את הצר'],
+    ['literal trailing space', 'בלי הצר בבקשה', 'בלי הצר '],
+    ['literal line break', 'רק\nאת הצר', 'רק\nאת הצר'],
+    ['literal direction mark', 'רק\u200f את הצר', 'רק\u200f את הצר'],
+    ['literal zero-width joiner', 'בלי\u200D הארון', 'בלי\u200D הארון'],
+  ];
+  for (const [variant, text, evidence] of samples) {
+    const data = empty();
+    data.intents = [{ kind: 'remove', item: 'wardrobe', evidence }];
+    assert.throws(() => convertAIExtraction(data, lead, { text }), error =>
+      error instanceof AIExtractionError && error.code === 'INVALID_EXTRACTION'
+      && error.validationField === 'intents[].evidence' && error.validationRule === 'latest_message_span', variant);
+  }
+});
+
+test('prior-turn wording invalidates the whole result even alongside a valid fact and literal intent', async () => {
+  const lead = createLead();
+  const previous = 'לגבי הארון הגבוה, צריך לבדוק עם השותפה';
+  lead.messages.push({ sender: 'CUSTOMER', text: previous, timestamp: lead.createdAt, id: 'earlier' });
+  const before = structuredClone(lead);
+  const data = empty();
+  data.dropoff.floor = set(6);
+  data.intents = [
+    { kind: 'service', item: null, evidence: 'אפשר גם אריזה?' },
+    { kind: 'remove', item: 'wardrobe', evidence: 'הארון הגבוה' },
+  ];
+  let attempts = 0;
+  const extractor = createAIExtractor({ request: async request => {
+    attempts++;
+    return reply(data)(request);
+  }, onDiagnostic: () => {} });
+  await assert.rejects(processCustomerMessageWithExtractor(lead, 'הפריקה בקומה 6. אפשר גם אריזה?', { extractor }),
+    error => error instanceof AIExtractionError && error.validationRule === 'latest_message_span');
+  assert.equal(attempts, 1);
+  assert.deepEqual(lead, before);
+});
+
 test('structured output converts all supported fields to the existing partial patch contract', () => {
   const data = empty();
   const fridge = item('refrigerator');

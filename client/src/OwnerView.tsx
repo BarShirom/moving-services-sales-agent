@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import type { OwnerSnapshot, OwnerAction } from './api';
 import { AgentState } from './AgentState';
-import { presentRequirements, requirementLabels, itemLabel, itemNames, regarding } from './leadPresentation';
+import { presentRequirements, requirementLabels, itemLabel, itemNames, pendingRemovalQuestion, regarding, shortItem } from './leadPresentation';
 import { QuoteOverview } from './QuoteOverview';
 import { ownerMoney as money, quoteMoney } from './displayFormatting';
 import { OwnerPricingCard, PriceSummary } from './OwnerPricingCard';
 import { OwnerFinalizationForm } from './OwnerFinalizationForm';
 import { AgentIcon, Icon } from './Icon';
 import { Dialog } from './Dialog';
-import { MoveSummary, localDate, shortItem } from './MoveSummary';
+import { MoveSummary, localDate } from './MoveSummary';
 
 const decisions = {
   APPROVED: 'המחיר אושר ונשלח',
@@ -22,6 +22,8 @@ function ownerUpdate(owner: OwnerSnapshot) {
   const { lead, nextQuestion } = customer;
   const { requestedDate, items } = lead.moveDetails;
   const photo = owner.pendingPhotoItemIndices[0];
+  const removal = pendingRemovalQuestion(customer);
+  if (removal) return 'השאלה ללקוח · ' + removal;
   if (lead.conversation?.pendingChange && nextQuestion) return 'ממתינים לתשובת הלקוח לגבי שינוי בהובלה.';
   if (lead.status === 'HUMAN_HANDOFF')
     return owner.coordinationSummary?.status === 'REVIEW_REQUIRED'
@@ -62,7 +64,7 @@ function ownerUpdate(owner: OwnerSnapshot) {
 function CompactUpdate({ owner }: { owner: OwnerSnapshot }) {
   const { currentQuote: quote, customer, pricingEvaluation: price } = owner;
   const { items, pickup, dropoff } = customer.lead.moveDetails;
-  if (customer.lead.conversation?.pendingChange) return <>{ownerUpdate(owner)}</>;
+  if (customer.lead.conversation?.pendingChange) return <>{pendingRemovalQuestion(customer) ?? ownerUpdate(owner)}</>;
   if (customer.lead.status !== 'HUMAN_HANDOFF' && (quote?.status === 'SENT' || quote?.status === 'ACCEPTED')) {
     const amount = <bdi dir="ltr">₪{quote.approvedAmount.toLocaleString('he-IL')}</bdi>;
     return quote.status === 'SENT' ? <>הצעה בסך {amount} נשלחה ללקוח.</> : <>הלקוח אישר {amount}. יש לתאם מועד וצוות.</>;

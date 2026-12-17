@@ -45,6 +45,12 @@ export function protectUncertainty(lead: Lead, extraction: ExtractionResult, sig
   const fridge = lead.moveDetails.items.find(item => item.type === 'refrigerator');
   if (move.items) {
     move.items = move.items.flatMap(item => {
+      // A number in an answer to "how many to remove?" is not a replacement
+      // total. Only the scoped decision can change these rows. Other facts
+      // (e.g. a floor correction in the same turn) still pass through.
+      const scope = lead.conversation?.removalScope;
+      if (scope && (scope.types.includes(item.type) || !scope.types.length)
+        && lead.moveDetails.items.some(known => known.type === item.type)) return [];
       const action = signals.inventory.find(i => i.type === item.type)?.action;
       if (lead.conversation?.possibleItems.includes(item.type) && action !== 'include') return [];
       if (signals.ambiguousRemoval && !action) return [];

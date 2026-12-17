@@ -1,3 +1,4 @@
+import { definiteItem } from '../itemDisplay.js';
 import type { Lead } from '../lead.js';
 import type { RequirementContext, RequirementEvaluation, RequirementResult } from './types.js';
 import { selectNextQuestion } from './nextQuestion.js';
@@ -43,7 +44,10 @@ export function evaluateRequirements(lead: Lead, context: RequirementContext = {
     const profile = getItemRequirementProfile(item.type);
     const hints = context.items?.[itemIndex] ?? {};
     const repeated = move.items.filter(other => other.type === item.type).length > 1;
-    const label = `${profile?.label ?? 'הפריט'}${repeated ? ` (פריט ${itemIndex + 1})` : ''}`;
+    const base = profile?.label ?? 'הפריט';
+    const variant = definiteItem(item, base);
+    const unique = repeated && move.items.filter(row => row.type === item.type && definiteItem(row, base) === variant).length === 1;
+    const label = unique ? variant : repeated ? `${base} (פריט ${itemIndex + 1})` : base;
     const options = { itemIndex, conditional: true };
     const typed = hasText(item.type);
     add('item.type', typed, `מה סוג ${label}?`, { itemIndex });

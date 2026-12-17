@@ -237,7 +237,7 @@ export function useDemoSession() {
   async function send() {
     if (blocked || messageCooldown || !text.trim() || !state) return;
     const quote = !state.lead.conversation?.pendingChange && state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
-    await run(snapshot, 'send', () => demoRequest('/message', text, quote));
+    await run(snapshot, 'send', () => demoRequest('/message', text, quote, state));
   }
 
   async function acceptQuote() {

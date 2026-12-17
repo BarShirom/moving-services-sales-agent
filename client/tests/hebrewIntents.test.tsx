@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ConversationMessages } from '../src/ConversationMessages';
 import { AgentState } from '../src/AgentState';
 import { OwnerView } from '../src/OwnerView';
+import { createMoveItem } from '../../server/src/domain/createMoveItem';
 import { acceptCustomerResult, freshOwnerState, ownerSnapshot } from '../../server/src/demo/ownerWorkflow';
 import { processCustomerMessageWithExtractor } from '../../server/src/domain/conversation/processCustomerMessage';
 import { createAIExtractor } from '../../server/src/integrations/openai/extractMessageWithAI';
@@ -107,6 +108,66 @@ test('specific service, postponed pickup and tentative furniture survive the str
   assert.match(ui.querySelector('.review-list')!.textContent!, /מיטת יחיד.*לברר/u);
   assert.match(ui.querySelector('.review-list')!.textContent!, /להשלמה בהמשך.*איסוף/u);
   assert.match(ui.querySelector('.item-row')!.textContent!, /4 דלתות/u);
+});
+
+test('both owner layouts follow the exact current removal question and keep the other colors and quantities', async () => {
+  const start = freshOwnerState();
+  const rows = start.customer.lead.moveDetails.items = [
+    ...(['אדומה', 'אפורה'] as const).map(color => ({
+      ...createMoveItem('dresser'), quantity: 1, characteristics: { color }, description: color,
+    })),
+    { ...createMoveItem('chair'), quantity: 3 },
+    { ...createMoveItem('box'), quantity: 7 },
+  ];
+  const proposal = facts('none');
+  const evidence = 'תוציאו את השידה';
+  proposal.intents = [{ kind: 'remove', item: 'dresser', evidence }];
+  const clarify = await turn(start, evidence + ' בבקשה', proposal);
+  const confirm = await turn(clarify, 'רק האפורה', facts('none'));
+  assert.match(clarify.customer.nextQuestion!.text, /אדומה.*אפורה/u);
+  assert.match(confirm.customer.nextQuestion!.text, /להסיר.*אפורה/u);
+  assert.doesNotMatch(confirm.customer.nextQuestion!.text, /אדומה/u);
+  for (const state of [clarify, confirm]) {
+    const ui = render(state);
+    const question = state.customer.nextQuestion!.text;
+    assert.ok(ui.querySelector('.missing-list')?.textContent?.includes(state === clarify ? 'בחירת הפריטים להסרה' : 'אישור ההסרה מהרשימה'));
+    for (const selector of ['.owner-next-action', '.compactOwner .latest', '.next-card p']) {
+      assert.ok(ui.querySelector(selector)?.textContent?.includes(question), selector);
+    }
+    assert.deepEqual([...ui.querySelectorAll('.summary .item span')].map(el => el.textContent),
+      ['שידה אדומה', 'שידה אפורה', '3 כיסאות', '7 ארגזים']);
+    assert.match(ui.querySelector('.review-list')!.textContent!, /שידה אדומה.*שידה אפורה.*3 כיסאות/u);
+    assert.deepEqual(state.customer.lead.moveDetails.items, rows);
+  }
+  const stale = structuredClone(confirm);
+  stale.customer.nextQuestion!.confirmationId = clarify.customer.nextQuestion!.confirmationId;
+  const outdated = render(stale);
+  for (const selector of ['.owner-next-action', '.compactOwner .latest', '.next-card p']) {
+    assert.ok(!outdated.querySelector(selector)?.textContent?.includes(stale.customer.nextQuestion!.text));
+  }
+  const done = render(await turn(confirm, 'כן', facts('none')));
+  assert.deepEqual([...done.querySelectorAll('.summary .item span')].map(el => el.textContent),
+    ['שידה אדומה', '3 כיסאות', '7 ארגזים']);
+  assert.doesNotMatch(done.querySelector('.items-list')!.textContent!, /אפורה|chair/u);
+});
+
+test('owner item labels distinguish sizes, bed types and door counts, with ordinals only when labels collide', async () => {
+  const start = freshOwnerState();
+  start.customer.lead.moveDetails.items = [
+    { ...createMoveItem('refrigerator'), sizeCategory: 'SMALL' },
+    { ...createMoveItem('refrigerator'), sizeCategory: 'LARGE' },
+    { ...createMoveItem('bed'), description: 'יחיד', characteristics: { bedType: 'SINGLE' } },
+    { ...createMoveItem('bed'), description: 'זוגית', characteristics: { bedType: 'DOUBLE' } },
+    { ...createMoveItem('wardrobe'), description: '2 דלתות', characteristics: { doorCount: 2 } },
+    { ...createMoveItem('wardrobe'), description: '5 דלתות', characteristics: { doorCount: 5 } },
+    createMoveItem('dresser'), createMoveItem('dresser'),
+  ];
+  const ui = render(await turn(start, 'המסלול מהרצליה לרעננה', facts('none', true)));
+  assert.deepEqual([...ui.querySelectorAll('.summary .item span')].map(el => el.textContent), [
+    'מקרר קטן', 'מקרר גדול', 'מיטת יחיד', 'מיטה זוגית', 'ארון 2 דלתות', 'ארון 5 דלתות',
+    'שידה (פריט 7)', 'שידה (פריט 8)',
+  ]);
+  assert.match(ui.querySelector('.missing-list')!.textContent!, /מיטת היחיד.*המיטה הזוגית.*הארון עם 2 דלתות.*הארון עם 5 דלתות/u);
 });
 
 const openings = { full: facts('one', true), partial: facts('one'), empty: facts('none') };

@@ -10,6 +10,7 @@ const nouns: Record<PossibleItem, RegExp> = {
   bed: /מיט(?:ה|ת|ות)/u,
   dresser: /שיד(?:ה|ת|ות)/u,
   sofa: /ספ(?:ה|ת|ות)/u,
+  chair: /כיסא(?:ות)?|כסא(?:ות)?/u,
   washing_machine: /מכונ(?:ת|ות)\s+ה?כביסה|מכונה/u,
   television: /טל(?:וויה|ויזיה|וויזיה|ביזיה)|מסך(?!\s+מחשב)(?:\s+טלוויזיה)?/u,
 };
