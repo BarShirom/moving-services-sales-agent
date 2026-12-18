@@ -2,6 +2,20 @@ import { z } from 'zod';
 import { zodTextFormat } from 'openai/helpers/zod';
 import { ITEM_TYPES } from '../../domain/itemTypes.js';
 
+export const INTENT_ITEMS = [...ITEM_TYPES, 'television'] as const;
+export const MAX_INTENTS = 12;
+export const MAX_EVIDENCE_CHARS = 96;
+const target = z.enum(INTENT_ITEMS);
+const evidence = z.string().min(1).max(MAX_EVIDENCE_CHARS);
+// Null is limited to an intent's target. It never clears a move detail.
+const intent = z.union([
+  z.object({ kind: z.enum(['add', 'possible', 'confirm', 'exclude']), item: target, evidence }).strict(),
+  z.object({ kind: z.enum(['remove', 'correct']), item: target.nullable(), evidence }).strict(),
+  z.object({
+    kind: z.enum(['callback', 'human', 'service', 'price', 'defer', 'cancel']), item: z.null(), evidence,
+  }).strict(),
+]);
+
 // Nested anyOf is supported by strict Structured Outputs. No dummy or null values.
 function update<T extends z.ZodType>(value: T) {
   return z.union([
@@ -19,6 +33,7 @@ const location = z.object({
 
 // Wire shape is separate from domain validation (calendar dates, positive values, etc.).
 export const AIExtractionSchema = z.object({
+  intents: z.array(intent).max(MAX_INTENTS).describe('Latest-turn proposals only. Quote short exact evidence for each. Return [] when absent.'),
   items: z.array(z.object({
     type: z.enum(ITEM_TYPES),
     quantity: update(z.number()).describe('Explicit positive integer total, including approximate totals such as בערך 15, כ-15, משהו כמו 15. Unknown, incremental or ranged counts use keep.'),

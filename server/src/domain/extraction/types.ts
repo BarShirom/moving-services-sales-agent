@@ -5,6 +5,15 @@ import type { ItemType } from '../itemTypes.js';
 export type SupportedItemType = ItemType;
 export type RefrigeratorSize = 'SMALL' | 'REGULAR' | 'LARGE' | 'FOUR_DOOR';
 
+// Proposals about the latest customer turn. Inventory, workflow and pricing remain
+// application decisions. An intent can refer to an item without a supported tariff.
+export interface ConversationIntent {
+  kind: 'add' | 'remove' | 'correct' | 'possible' | 'confirm' | 'exclude'
+    | 'callback' | 'human' | 'service' | 'price' | 'defer' | 'cancel';
+  item: SupportedItemType | 'television' | null;
+  evidence: string;
+}
+
 // Omitted properties mean no update. Null is never an extracted value.
 export interface LocationPatch {
   city?: string;
@@ -25,6 +34,7 @@ export interface ItemPatch {
 }
 
 export interface ExtractionResult {
+  intents?: ConversationIntent[];
   moveDetails?: {
     items?: ItemPatch[];
     pickup?: LocationPatch;

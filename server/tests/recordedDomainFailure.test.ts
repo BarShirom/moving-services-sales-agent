@@ -45,7 +45,7 @@ const correct = <T>(value: T) => ({ action: 'correct' as const, value });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 function empty(): AIExtraction {
   return { items: [], pickup: location(), dropoff: location(), requestedDate: keep(),
-    requestedTime: keep(), specialAccessNotes: keep() };
+    requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
 }
 function item(type: AIExtraction['items'][number]['type']): AIExtraction['items'][number] {
   return { type, quantity: keep(), sizeCategory: keep(), photoStatus: keep(), dimensionsAvailable: keep(),

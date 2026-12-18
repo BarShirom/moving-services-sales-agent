@@ -33,6 +33,12 @@ export function initializeDefaultAIWindow(env: NodeJS.ProcessEnv = process.env):
 export type AIAdmission = (request: ResponseParseParams, run: () => Promise<StructuredResponse>) => Promise<StructuredResponse>;
 export type AIExtractor = (input: MessageExtractionInput, admission?: AIAdmission) => Promise<ExtractionResult>;
 
+// A legacy gate maps a dispatched failure to request_failed. Preserve that
+// public error and reason, carrying only this turn's coarse recovery category.
+export class ProcessingWindowError extends AIWindowError {
+  constructor(readonly failure: 'invalid' | 'transport') { super('request_failed'); }
+}
+
 export function buildExtractionRequest(input: MessageExtractionInput, model = DEFAULT_OPENAI_MODEL): ResponseParseParams {
   return {
     model, instructions: EXTRACTION_INSTRUCTIONS,
@@ -48,6 +54,7 @@ export function createAIExtractor(options: AIExtractorOptions = {}): AIExtractor
     diagnostic: ReturnType<typeof extractionDiagnostics>) => Promise<StructuredResponse> } | undefined;
   return async (input: MessageExtractionInput, admission?: AIAdmission) => {
     let window = options.window;
+    let failure: ProcessingWindowError['failure'] | undefined;
     const diagnostic = extractionDiagnostics(value => {
       // The same allowlisted diagnostic goes to its existing operator sink and, in
       // public-beta mode, the release journal. A failed fsync closes that gate.
@@ -117,7 +124,11 @@ export function createAIExtractor(options: AIExtractorOptions = {}): AIExtractor
           throw new AIExtractionError('NO_STRUCTURED_OUTPUT', 'OpenAI refused or returned no complete structured extraction.');
         }
         diagnostic.stage('domain_validation');
-        try { return convertAIExtraction(response.output_parsed, snapshot.lead, { referenceDate: snapshot.referenceDate }); }
+        try {
+          return convertAIExtraction(response.output_parsed, snapshot.lead, {
+            referenceDate: snapshot.referenceDate, text: snapshot.text,
+          });
+        }
         catch (error) { diagnostic.capture(error); throw error; }
       };
       let extraction: ExtractionResult | undefined;
@@ -128,6 +139,10 @@ export function createAIExtractor(options: AIExtractorOptions = {}): AIExtractor
             extraction = validate(response);
             return response;
           } catch (error) {
+            if (error instanceof AIExtractionError) {
+              if (error.code === 'INVALID_EXTRACTION' || error.code === 'NO_STRUCTURED_OUTPUT') failure = 'invalid';
+              if (error.code === 'REQUEST_FAILED') failure = 'transport';
+            }
             // Persist before AI Window outcome/close handling, never after recreation.
             if (window?.recordDiagnostic) {
               diagnostic.capture(error);
@@ -145,7 +160,13 @@ export function createAIExtractor(options: AIExtractorOptions = {}): AIExtractor
       diagnostic.stage('admission');
       const response = await (admission ? admission(request, run) : run());
       return extraction ?? validate(response);
-    } catch (error) { diagnostic.failure(error); throw error; }
+    } catch (error) {
+      diagnostic.failure(error);
+      if (failure && error instanceof AIWindowError && Object.getOwnPropertyDescriptor(error, 'reason')?.value === 'request_failed') {
+        throw new ProcessingWindowError(failure);
+      }
+      throw error;
+    }
   };
 }
 

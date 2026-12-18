@@ -74,6 +74,8 @@ for (const [failure, status, code] of [
   [new AIWindowError('budget_exhausted'), 503, 'AI_WINDOW_CLOSED'],
   [new ProtectionError('AI_BUDGET_EXHAUSTED', 429, 86400), 429, 'AI_BUDGET_EXHAUSTED'],
   [new AIExtractionError('REQUEST_FAILED', 'private diagnostic'), 502, 'EXTRACTION_FAILED'],
+  [new AIExtractionError('INVALID_EXTRACTION', 'private diagnostic'), 502, 'EXTRACTION_FAILED'],
+  [new AIExtractionError('MISSING_API_KEY', 'private diagnostic'), 503, 'AI_NOT_CONFIGURED'],
 ] as const) {
   test(`HTTP ${code} preserves the approved quote, price, owner history and all conversation state`, async t => {
     let calls = 0;
@@ -95,11 +97,46 @@ for (const [failure, status, code] of [
     const body = await response.json() as { error: { code: string; message: string } };
     assert.equal(body.error.code, code);
     assert.doesNotMatch(body.error.message, /private|\.env|OpenAI/);
+    assert.match(body.error.message, /לדבר עם נציג/);
+    if (failure instanceof AIWindowError || failure instanceof ProtectionError) {
+      assert.match(body.error.message, /מכסת.*מוצתה/);
+      assert.doesNotMatch(body.error.message, /מחר|שוב/);
+    }
     assert.deepEqual(session.state, before);
     assert.equal(session.busy, false);
     assert.equal(calls, 1);
   });
 }
+
+test('temporary window capacity preserves the public error code without claiming exhaustion or closure', async t => {
+  for (const reason of ['busy', 'rate_limited'] as const) {
+    const api = await demo(t, () => { throw new AIWindowError(reason); });
+    const response = await api.post('message', { message: 'אשמח לקבל הצעה להובלה' });
+    assert.equal(response.status, 503);
+    const body = await response.json() as { error: { code: string; message: string } };
+    assert.equal(body.error.code, 'AI_WINDOW_CLOSED');
+    assert.match(body.error.message, /עמוס.*ההודעה לא עובדה/);
+    assert.doesNotMatch(body.error.message, /סגור|תקציב|מכסה/);
+  }
+});
+
+test('disabled processing suggests a supported explicit local handoff, without sending anything to a representative', async t => {
+  let calls = 0;
+  const api = await demo(t, () => { calls++; throw new AIWindowError('disabled'); });
+  const before = await (await api.get()).json();
+  const response = await api.post('message', { message: 'האם אפשר לקבל הצעה?' });
+  assert.equal(response.status, 503);
+  const body = await response.json() as { error: { code: string; message: string } };
+  assert.match(body.error.message, /סגור.*לדבר עם נציג.*אין שליחה לנציג/);
+  assert.deepEqual(await (await api.get()).json(), before);
+  const result = await api.post('message', { message: 'לדבר עם נציג' });
+  assert.equal(result.status, 200);
+  const handoff = await result.json() as DemoSnapshot;
+  assert.equal(handoff.lead.status, 'HUMAN_HANDOFF');
+  assert.match(handoff.responseText, /אינם נשלחים לנציג/);
+  assert.equal(handoff.lead.messages.length, 2);
+  assert.equal(calls, 1);
+});
 
 test('demo initializes from requirements and reports the product identity in health', async t => {
   const api = await demo(t, () => { assert.fail('GET must not call extraction'); });
@@ -179,7 +216,7 @@ for (const [date, expected] of [
       const context = JSON.parse(message.content);
       assert.equal(context.referenceDate, '2026-10-07');
       const data: import('../src/integrations/openai/schema.js').AIExtraction = {
-        items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+        items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
       };
       if (requests === 1) {
         data.items = ['refrigerator', 'box'].map(type => ({
@@ -189,12 +226,8 @@ for (const [date, expected] of [
         }));
         data.pickup = { city: set('רמת גן'), address: set('רחוב דוגמה 1'), floor: set(2), elevator: set(false) };
         data.dropoff = { city: set('תל אביב'), address: set('רחוב דוגמה 2'), floor: set(4), elevator: keep() };
-      } else if (requests === 2) {
-        assert.equal(context.latestCustomerMessage, 'לא');
-        assert.equal(context.lastQuestion.text, 'האם יש מעלית בכתובת הפריקה?');
-        data.dropoff.elevator = set(false);
       } else {
-        throw new Error('Simulated provider failure: date-only replies must not need the provider');
+        throw new Error('Targeted elevator and date replies must not need the provider');
       }
       return { status: 'completed', output: [], output_parsed: data };
     } });
@@ -206,6 +239,7 @@ for (const [date, expected] of [
     const noResponse = await api.post('message', { message: 'לא' });
     assert.equal(noResponse.status, 200);
     const before = await noResponse.json() as DemoSnapshot;
+    assert.equal(requests, 1);
     assert.equal(before.nextQuestion?.text, 'באיזה תאריך תרצו לבצע את ההובלה?');
     assert.equal(before.lead.moveDetails.dropoff.elevator, false);
 
@@ -308,7 +342,7 @@ test('reported conversation progresses through address, elevator, date and unava
     referenceDate = context.referenceDate;
     assert.match(referenceDate, /^\d{4}-\d{2}-\d{2}$/);
     const data: import('../src/integrations/openai/schema.js').AIExtraction = {
-      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
     };
     if (calls === 0) {
       data.items = ['refrigerator', 'box'].map(type => ({
@@ -324,11 +358,7 @@ test('reported conversation progresses through address, elevator, date and unava
       assert.equal(context.lastQuestion.requirements[0].id, 'dropoff.address');
       data.dropoff.address = set('רוטשילד 1');
       data.dropoff.floor = set(1);
-    } else if (calls === 2) {
-      assert.equal(context.latestCustomerMessage, 'לא');
-      assert.equal(context.lastQuestion.requirements[0].id, 'dropoff.elevator');
-      data.dropoff.elevator = set(false);
-    } else { assert.fail('Date-only replies and photo refusal should not call the model'); }
+    } else { assert.fail('Elevator, date-only replies and photo refusal should not call the model'); }
     calls++;
     return { status: 'completed', output: [], output_parsed: data };
   } });
@@ -346,7 +376,7 @@ test('reported conversation progresses through address, elevator, date and unava
     assert.equal(result.lead.messages.at(-1)?.text, result.responseText);
     if (message === '16/09') assert.equal(result.nextQuestion?.requirements[0].id, 'item.photo');
   }
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   assert.equal(result.lead.moveDetails.requestedDate, normalizeRequestedDate('16/09', referenceDate));
   assert.equal(result.lead.moveDetails.items[0].photoStatus, 'NOT_AVAILABLE');
   assert.equal(result.lead.moveDetails.items[1].quantity, 15);
@@ -401,4 +431,30 @@ test('HTTP demo persists a compound photo alternative and all three dimension qu
   assert.equal(completed.lead.messages.at(-1)?.text, completed.responseText);
   assert.match(completed.responseText, /בדיקה ותמחור/);
   assert.deepEqual(await (await api.get()).json(), completed);
+});
+
+test('HTTP binds removal to the displayed question across tabs and rejects stale, missing or replayed answers', async t => {
+  let calls = 0;
+  const api = await demo(t, () => ++calls === 1 ? { moveDetails: { items: [{ type: 'dresser', quantity: 2 }] } } : {});
+  async function send(message: string, confirmationId?: string) {
+    const response = await api.post('message', { message, confirmationId });
+    assert.equal(response.status, 200);
+    return await response.json() as DemoSnapshot;
+  }
+  await send('יש לי שידה אדומה ושידה צהובה');
+  const open = await send('תסירו את השידה');
+  const first = await send('הראשונה', open.nextQuestion!.confirmationId);
+  const second = await send('השנייה', first.nextQuestion!.confirmationId);
+  assert.match(second.nextQuestion!.text, /הצהובה/u);
+  for (const confirmationId of [undefined, open.nextQuestion!.confirmationId, first.nextQuestion!.confirmationId]) {
+    const conflict = await api.post('message', { message: 'כן', confirmationId });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await (await api.get()).json(), second);
+  }
+  const token = second.nextQuestion!.confirmationId;
+  const completed = await send('כן', token);
+  assert.deepEqual(completed.lead.moveDetails.items.map(i => i.description), ['אדומה']);
+  assert.equal((await api.post('message', { message: 'כן', confirmationId: token })).status, 409);
+  assert.deepEqual(await (await api.get()).json(), completed);
+  assert.equal(calls, 2);
 });

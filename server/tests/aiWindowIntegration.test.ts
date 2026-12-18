@@ -36,7 +36,7 @@ function fixture(t: TestContext, attempts = 10) {
 const keep = () => ({ action: 'keep' });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 const empty = () => ({ items: [], pickup: location(), dropoff: location(),
-  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep() });
+  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [] });
 const env = { OPENAI_MODEL: 'gpt-6-luna', OPENAI_PROJECT_ID: AI_WINDOW_PROJECT_ID, OPENAI_API_KEY: 'test-only' };
 
 test('real SDK boundary is blocked by default even with a credential-shaped test value', async t => {

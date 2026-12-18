@@ -55,7 +55,7 @@ function dateOutput(value: string): AIExtraction {
   return {
     items: [], pickup: { city: keep(), address: keep(), floor: keep(), elevator: keep() },
     dropoff: { city: keep(), address: keep(), floor: keep(), elevator: keep() },
-    requestedDate: { action: 'set', value }, requestedTime: keep(), specialAccessNotes: keep(),
+    requestedDate: { action: 'set', value }, requestedTime: keep(), specialAccessNotes: keep(), intents: [],
   };
 }
 

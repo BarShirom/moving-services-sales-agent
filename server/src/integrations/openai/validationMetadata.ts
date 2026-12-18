@@ -10,6 +10,7 @@ const axes = ['width', 'height', 'depth'] as const;
 const moveFields = ['requestedDate', 'requestedTime', 'specialAccessNotes'] as const;
 const updates = (field: string) => [field, `${field}.action`, `${field}.value`];
 export const VALIDATION_SCHEMA_FIELDS: readonly string[] = Object.freeze([
+  'intents', 'intents[]', 'intents[].kind', 'intents[].item', 'intents[].evidence',
   'schema', ...locations, ...locations.flatMap(side => locationFields.flatMap(key => updates(`${side}.${key}`))),
   'items', 'items[]', 'items[].type', ...itemFields.flatMap(key => updates(`items[].${key}`)), 'items[].dimensions',
   ...axes.flatMap(axis => updates(`items[].dimensions.${axis}`)), ...moveFields.flatMap(updates),
@@ -20,6 +21,7 @@ const writeFields = [
   ...axes.map(axis => `items[].dimensions.${axis}`), 'items[].requiresDisassembly', 'items[].requiresAssembly', ...moveFields,
 ];
 export const VALIDATION_DOMAIN_PAIRS: readonly (readonly [string, string])[] = Object.freeze([
+  ['intents', 'unique_intent_target'], ['intents[].evidence', 'latest_message_span'],
   ...locations.flatMap(side => ['city', 'address'].map(key => [`${side}.${key}`, 'nonblank_text'] as const)),
   ['specialAccessNotes', 'nonblank_text'], ...locations.map(side => [`${side}.floor`, 'safe_integer'] as const),
   ['items[].quantity', 'positive_integer'],

@@ -1,5 +1,8 @@
+import { useState } from 'react';
+import { Dialog } from './Dialog';
+import { Icon } from './Icon';
 import type { DemoSnapshot, OwnerSnapshot } from './api';
-import { itemLabel } from './leadPresentation';
+import { describedItem, itemLabel } from './leadPresentation';
 
 import { quoteMoney as money, booleanLabel as yesNo, sizeLabels as sizes } from './displayFormatting';
 
@@ -7,23 +10,32 @@ import { quoteMoney as money, booleanLabel as yesNo, sizeLabels as sizes } from 
 export function CustomerQuoteOverview({ state, disabled, accepting, onAccept }: {
   state: DemoSnapshot; disabled: boolean; accepting: boolean; onAccept: () => void;
 }) {
+  const [details, setDetails] = useState(false);
   const quote = state.quote;
-  if (!quote || quote.leadId !== state.lead.id) return null;
+  if (!quote || quote.leadId !== state.lead.id || !['SENT', 'ACCEPTED'].includes(quote.status)) return null;
   const canAccept = quote.status === 'SENT' && state.lead.status === 'QUOTE_SENT';
-  const accepted = quote.status === 'ACCEPTED';
-  const handoff = state.lead.status === 'HUMAN_HANDOFF';
-  const status = handoff ? 'נדרשת בדיקה מחוץ להדגמה' : accepted ? 'ממתין לתיאום' : canAccept ? 'ממתינה לאישור שלכם' : 'ההצעה אינה זמינה לאישור';
-  return <section className="customer-quote-summary" aria-labelledby="customer-quote-heading" aria-busy={accepting}>
-    <div className="card-heading"><h3 id="customer-quote-heading">הצעת המחיר שלכם</h3><span className="status-label" role="status">{status}</span></div>
-    <p>המחיר שאישר בעל העסק: <strong className="final-quote-amount">{money(quote.approvedAmount)}</strong></p>
-    <p className="quote-scope">{quote.scope.items.map((item, index) => `${itemLabel(quote.scope.items, index)} (כמות: ${item.quantity ?? 'טרם צוינה'})`).join(' · ') || 'פרטי התכולה טרם צוינו'}<br />
+  const accepted = quote.status === 'ACCEPTED' && state.lead.status === 'WON';
+  if (!accepted && !canAccept) return null;
+  return <div className="customer-quote-summary" aria-busy={accepting}>
+    {canAccept ? <button type="button" className="cta stretch accept-quote-button" disabled={disabled} onClick={onAccept}>
+      <Icon name="check" />{accepting ? 'שומרים את אישור ההצעה…' : <>אישור ההצעה בסך <bdi dir="ltr" className="final-quote-amount">₪{quote.approvedAmount.toLocaleString('he-IL')}</bdi></>}
+    </button> : <div className="end" role="status"><Icon name="end" />ההצעה אושרה · ממתינים לתיאום ידני</div>}
+    <button type="button" className="link" onClick={() => setDetails(true)}>פרטי ההצעה</button>
+    {details && <Dialog title="פרטי ההצעה" onClose={() => setDetails(false)}>
+      <CustomerScope quote={quote} accepted={accepted} />
+    </Dialog>}
+  </div>;
+}
+
+export function CustomerScope({ quote, accepted }: { quote: NonNullable<DemoSnapshot['quote']>; accepted: boolean }) {
+  return <>
+    <strong className="bigprice"><bdi dir="ltr">₪{quote.approvedAmount.toLocaleString('he-IL')}</bdi></strong>
+      <p className="quote-scope">{quote.scope.items.map((item, index) => `${describedItem(itemLabel(quote.scope.items, index), item.description)} (כמות: ${item.quantity ?? 'טרם צוינה'})`).join(' · ') || 'פרטי התכולה טרם צוינו'}<br />
       איסוף: {[quote.scope.pickup.address, quote.scope.pickup.city].filter(Boolean).join(', ') || 'טרם צוין'} (קומה: {quote.scope.pickup.floor ?? 'טרם צוינה'}, מעלית: {yesNo(quote.scope.pickup.elevator)}); פריקה: {[quote.scope.dropoff.address, quote.scope.dropoff.city].filter(Boolean).join(', ') || 'טרם צוינה'} (קומה: {quote.scope.dropoff.floor ?? 'טרם צוינה'}, מעלית: {yesNo(quote.scope.dropoff.elevator)}).
-      {' '}מועד מבוקש: {[quote.scope.requestedDate, quote.scope.requestedTime].filter(Boolean).join(' · ') || 'טרם צוין'}.
+      {' '}מועד מבוקש: <bdi dir="ltr">{[quote.scope.requestedDate, quote.scope.requestedTime].filter(Boolean).join(' · ') || 'טרם צוין'}</bdi>.
     </p>
     <p className="quote-coordination">{accepted ? 'אישור המחיר נשמר. נדרש תיאום ידני מחוץ להדגמה.' : 'האישור מתייחס להובלה המתוארת בהצעה זו.'} לא שוריינו מועד או צוות.</p>
-    {canAccept ? <button type="button" className="primary-button accept-quote-button" disabled={disabled} onClick={onAccept}>{accepting ? 'שומרים את אישור ההצעה…' : 'אישור ההצעה'}</button>
-      : !accepted && <p className="quote-next-action">{handoff ? 'המשך הטיפול ידני מחוץ להדגמה.' : 'נדרשת בדיקה ואישור חדש של בעל העסק לפני קבלת ההצעה.'}</p>}
-  </section>;
+  </>;
 }
 
 export function QuoteOverview({ owner }: { owner: OwnerSnapshot }) {
@@ -48,13 +60,14 @@ export function QuoteOverview({ owner }: { owner: OwnerSnapshot }) {
       <h3>הפריטים שאושרו בהצעה</h3>
       <ul>{summary.scope.items.map((item, index) => <li key={index}>{itemLabel(summary.scope.items, index)} · כמות: {item.quantity ?? 'טרם צוינה'}
         {item.sizeCategory ? ` · גודל: ${sizes[item.sizeCategory] ?? item.sizeCategory}` : ''}
+        {item.description && ' · ' + item.description}
       </li>)}</ul>
       <h3>מסלול וגישה</h3>
       <ul>{(['pickup', 'dropoff'] as const).map(side => <li key={side}>
         {side === 'pickup' ? 'איסוף' : 'פריקה'}: {[summary.scope[side].address, summary.scope[side].city].filter(Boolean).join(', ') || 'כתובת טרם נמסרה'}
         {` · קומה: ${summary.scope[side].floor ?? 'טרם צוינה'} · מעלית: ${yesNo(summary.scope[side].elevator)}`}
       </li>)}</ul>
-      <p>מועד מבוקש: {[summary.scope.requestedDate, summary.scope.requestedTime].filter(Boolean).join(' · ') || 'טרם נמסר'}. נדרש תיאום סופי.</p>
+      <p>מועד מבוקש: <bdi dir="ltr">{[summary.scope.requestedDate, summary.scope.requestedTime].filter(Boolean).join(' · ') || 'טרם נמסר'}</bdi>. נדרש תיאום סופי.</p>
       {summary.scope.specialAccessNotes && <p>פרטי גישה: {summary.scope.specialAccessNotes}</p>}
       <h3>שירותים שנכללו במפורש</h3>
       {summary.scope.items.some(item => item.requiresDisassembly || item.requiresAssembly) ? <ul>{summary.scope.items.flatMap((item, index) => [

@@ -1,3 +1,6 @@
+import type { ConversationState } from './conversation/turnPolicy.js';
+import type { ItemCharacteristics } from './furnitureTypes.js';
+
 export type LeadStatus =
   | 'COLLECTING_INFORMATION'
   | 'READY_FOR_PRICING'
@@ -24,6 +27,7 @@ export interface MoveItem {
   sizeCategory: string | null;
   photoStatus: 'REQUIRED' | 'RECEIVED' | 'NOT_APPLICABLE' | 'NOT_AVAILABLE';
   description: string | null;
+  characteristics?: ItemCharacteristics;
   dimensions: Dimensions;
   // null: availability unknown; false: explicitly unavailable now; true: can supply.
   // Actual known values live in dimensions; availability never satisfies a requirement.
@@ -60,6 +64,8 @@ export interface Message {
 
 export interface Lead {
   id: string;
+  // Collection context only. Never a pricing input or a quote authorization.
+  conversation?: ConversationState;
   status: LeadStatus;
   moveDetails: MoveDetails;
   messages: Message[];

@@ -2,8 +2,11 @@ import { demoRouteDistance } from './distanceAdapter.js';
 import { randomUUID } from 'node:crypto';
 import { createLead } from '../domain/createLead.js';
 import { createMoveItem } from '../domain/createMoveItem.js';
+import { definiteItem, plural, singular } from '../domain/itemDisplay.js';
 import { evaluateRequirements } from '../domain/requirements/evaluateRequirements.js';
-import { buildConversationResponse } from '../domain/conversation/buildConversationResponse.js';
+import { buildConversationResponse, handoffText } from '../domain/conversation/buildConversationResponse.js';
+import { hasConversationRequest, recognizeIntents } from '../domain/conversation/intents.js';
+import { hasUnappliedAddition } from '../domain/conversation/furnitureList.js';
 import { buildPricingInput, isPricingEvaluationCurrent } from '../domain/pricing/buildPricingInput.js';
 import { calculatePrice } from '../domain/pricing/calculatePrice.js';
 import { ownerActionSchema, OwnerWorkflowError, type OwnerAction, type ReviewToken } from '../domain/ownerReview/types.js';
@@ -13,7 +16,7 @@ import type { CustomerQuoteRecord, QuoteToken } from '../domain/quote/types.js';
 import type { DemoSnapshot } from './types.js';
 import type { OwnerDemoState, OwnerSnapshot } from './ownerTypes.js';
 
-export const handoffText = 'האוטומציה בהדגמה נעצרה. המשך הטיפול נעשה ידנית מחוץ להדגמה. פרטים והודעות נוספות נשמרים רק בשיחת ההדגמה הזמנית, ואינם נשלחים לנציג.';
+export { handoffText };
 export function freshOwnerState(): OwnerDemoState {
   const lead = createLead();
   const requirements = evaluateRequirements(lead);
@@ -38,8 +41,18 @@ function invalidateSentQuote(state: OwnerDemoState): void {
   syncCustomerQuote(state);
 }
 function unresolvedDetails(state: OwnerDemoState): string[] {
-  const names: Record<string, string> = { refrigerator: 'מקרר', box: 'ארגזים', wardrobe: 'ארון', dresser: 'שידה', bed: 'מיטה', washing_machine: 'מכונת כביסה' };
-  const itemName = (index?: number) => index === undefined ? 'ההובלה' : names[state.customer.lead.moveDetails.items[index]?.type ?? ''] ?? `פריט ${index + 1}`;
+  const conversation = state.customer.lead.conversation;
+  const { items } = state.customer.lead.moveDetails;
+  const itemName = (index?: number) => {
+    if (index === undefined) return 'ההובלה';
+    const row = items[index];
+    const fallback = `פריט ${index + 1}`;
+    if (!row?.type || !Object.hasOwn(singular, row.type)) return fallback;
+    const type = row.type as keyof typeof singular;
+    // Distinct pending details must not collapse in the Set below.
+    if (items.some((other, i) => i !== index && other.type === type)) return definiteItem(row, fallback) + ' (' + fallback + ')';
+    return type === 'box' || (row.quantity ?? 1) > 1 ? plural[type] : singular[type];
+  };
   const titles: Record<string, string> = {
     'item.support': 'תמחור ההובלה דורש החלטת בעל העסק', 'item.photo': 'תמונה לא התקבלה',
     'item.size': 'מידות או גודל נשארו להשלמה', 'item.width': 'מידות נשארו להשלמה', 'item.height': 'מידות נשארו להשלמה', 'item.depth': 'מידות נשארו להשלמה',
@@ -49,6 +62,9 @@ function unresolvedDetails(state: OwnerDemoState): string[] {
     ITEM_DIMENSIONS: 'מידות נשארו להשלמה', UNSUPPORTED_ITEM_ACCESS: 'עבודת גישה ומדרגות בתמחור ידני', DISTANCE: 'מרחק הנסיעה לא חושב',
     FLOORS: 'עבודת המדרגות לא חושבה', BOXES: 'נפח הארגזים דורש תמחור ידני', SPECIAL_DIFFICULTY: 'קשיי גישה דורשים בדיקה', EXTRA_STOP_ACCESS: 'גישה בנקודות נוספות דורשת בדיקה' };
   return [...new Set([
+    ...(conversation?.removalAsked ? ['פינוי פריט ישן נשאל בנפרד ואינו מאושר בהצעה'] : []),
+    ...(conversation?.serviceAsked ? [(conversation.serviceTopics?.join(', ') ?? 'שירות נוסף') + ' · נדרשת בדיקה נפרדת של בעל העסק'] : []),
+    ...(conversation?.callbackRequested ? ['הלקוח ביקש שיחזרו אליו' + (conversation.callbackTopics?.length ? ' לגבי ' + conversation.callbackTopics.join(', ') : '') + '. הבקשה נשמרה בהדגמה בלבד'] : []),
     ...[...state.customer.requirements.missingRequired, ...state.customer.requirements.pendingReview]
       .map(requirement => `${itemName(requirement.itemIndex)}: ${titles[requirement.id] ?? 'פרטים דורשים בדיקת בעל העסק'}`),
     ...(state.pricingEvaluation?.omittedComponents ?? []).map(part => `${itemName(part.itemIndex)}: ${omitted[part.code] ?? 'רכיב דורש תמחור ידני'}`),
@@ -58,11 +74,16 @@ function isStale(state: OwnerDemoState): boolean {
   return state.pricingStale || (state.pricingEvaluation !== null &&
     !isPricingEvaluationCurrent(state.pricingEvaluation, state.customer.lead, state.pricingContext));
 }
+function hasPendingScope(state: OwnerDemoState): boolean {
+  const conversation = state.customer.lead.conversation;
+  return !!(conversation?.possibleItems.length || conversation?.pendingHouseNumbers?.length || conversation?.pendingChange);
+}
 export function ownerSnapshot(state: OwnerDemoState): OwnerSnapshot {
   const status = state.customer.lead.status;
   const active = !['HUMAN_HANDOFF', 'WON', 'LOST'].includes(status);
   const stale = isStale(state);
-  const reviewable = active && status === 'AWAITING_REVIEW' && !!state.pricingEvaluation && !stale && !state.pendingOwnerQuestion;
+  const pendingScope = hasPendingScope(state);
+  const reviewable = active && !pendingScope && status === 'AWAITING_REVIEW' && !!state.pricingEvaluation && !stale && !state.pendingOwnerQuestion;
   const missing = state.customer.requirements.missingRequired;
   const manualOnly = missing.length > 0 && missing.every(requirement =>
     requirement.id === 'item.support' || requirement.availability === 'TEMPORARILY_UNAVAILABLE'
@@ -80,8 +101,8 @@ export function ownerSnapshot(state: OwnerDemoState): OwnerSnapshot {
     pendingPhotoItemIndices: pendingPhotos(state),
     actions: { approve: reviewable && state.pricingEvaluation!.completeness === 'COMPLETE_RECOMMENDATION'
       && state.pricingEvaluation!.suggestedAmount !== null && state.pricingEvaluation!.suggestedAmount > 0, adjust: reviewable,
-      requestMoreInfo: active, takeOver: active,
-      recalculate: active && status !== 'QUOTE_SENT' && !state.pendingOwnerQuestion && (state.customer.requirements.readyForPricing || manualOnly) },
+      requestMoreInfo: active && !state.customer.lead.conversation?.pendingChange, takeOver: active,
+      recalculate: active && !pendingScope && status !== 'QUOTE_SENT' && !state.pendingOwnerQuestion && (state.customer.requirements.readyForPricing || manualOnly) },
   });
 }
 export function assertReviewToken(state: OwnerDemoState, token: ReviewToken): void {
@@ -150,6 +171,7 @@ export function applyOwnerAction(state: OwnerDemoState, input: OwnerAction, now:
     reviewedPhotoItemIndices,
   };
   next.reviews.push(review);
+  if (next.customer.lead.conversation) delete next.customer.lead.conversation.followUp;
   delete next.customer.acknowledgement;
   next.customer.nextQuestion = null;
   if (approvedAmount !== null) {
@@ -195,7 +217,12 @@ export function handleQuoteReply(
   const quote = currentQuote(state);
   if (!quote || state.customer.lead.status === 'HUMAN_HANDOFF') return null;
   const acceptance = isQuoteAcceptance(text);
-  if (state.pendingOwnerQuestion || (state.customer.nextQuestion && state.customer.nextQuestion.text !== quoteAcceptanceQuestion)) {
+  // An old quote button must never confirm a change to the order.
+  const { followUp, pendingChange } = state.customer.lead.conversation ?? {};
+  if (expected && acceptance && (pendingChange || followUp?.kind === 'inclusion' || followUp?.kind === 'regular')) {
+    throw new OwnerWorkflowError('STALE_REVIEW', 'הצעת המחיר השתנתה. יש לרענן את השיחה לפני האישור.');
+  }
+  if (pendingChange || state.pendingOwnerQuestion || (state.customer.nextQuestion && state.customer.nextQuestion.text !== quoteAcceptanceQuestion)) {
     return null; // An affirmative to an actual collection/owner question is not a quote reply.
   }
   if (acceptance && expected && (expected.quoteId !== quote.id || expected.quoteVersion !== quote.version)) {
@@ -218,7 +245,7 @@ export function handleQuoteReply(
     && state.customer.nextQuestion?.text === quoteAcceptanceQuestion;
   if (acceptance && !active) return null;
   if (!active && quote.status !== 'ACCEPTED') return null;
-  if (isConditionalQuoteReply(text)) return null; // Let structured extraction process the new facts.
+  if (isConditionalQuoteReply(text) || hasConversationRequest(text)) return null;
   const materialLanguage = /(?:עוד\s|נוספ|קומה|כתובת|פריקה|איסוף|אחרי\s|לפני\s|\d{1,2}:\d{2})/u.test(text);
   const clarification = !materialLanguage && /[?？]|כולל|יקר|לא\b|^לא(?:\s|$)|שאלה|להוזיל/u.test(text.trim());
   if (!acceptance && !clarification) return null;
@@ -252,6 +279,15 @@ export function handleQuoteReply(
   return next;
 }
 
+// Declining one confirmation cannot dispose of an independent change or condition.
+function competingRequest(text: string, result: DemoSnapshot, alreadyPending: boolean): boolean {
+  const { requests, inventory, ambiguousRemoval } = recognizeIntents(text, result.extraction.intents);
+  return isConditionalQuoteReply(text) || requests.has('service') || requests.has('callback')
+    || requests.has('correct') || inventory.some(item => item.action === 'include')
+    || (requests.has('cancel') && (inventory.length > 0 || ambiguousRemoval))
+    || (alreadyPending && (requests.size > 0 || inventory.length > 0 || ambiguousRemoval || /[?？]/u.test(text)));
+}
+
 /** Applies a completed extraction atomically; preserves audit history and invalidates old approvals. */
 export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot, now: Date = new Date()): OwnerDemoState {
   let next = structuredClone(state);
@@ -260,16 +296,54 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
   next.pendingOwnerQuestion = null;
   const quote = currentQuote(next);
   const latestText = result.lead.messages.filter(message => message.sender === 'CUSTOMER').at(-1)?.text ?? '';
+  const conversation = result.lead.conversation;
+  const prior = state.customer.lead.conversation;
+  const changedFacts = quote !== null && quote.scopeFingerprint !== quoteScopeFingerprint(result.lead.moveDetails);
+  const changedScope = quote !== null && (changedFacts
+    || !!conversation?.possibleItems.length || !!conversation?.pendingHouseNumbers?.length || (!!prior?.pendingChange && isStale(next)));
+  // A separate pending confirmation must never revive pricing that omits an addition.
+  const unpricedAddition = !!next.pricingEvaluation && hasUnappliedAddition(latestText, state.customer.lead, result.lead);
+  if (result.lead.status === 'HUMAN_HANDOFF' || unpricedAddition) {
+    invalidateSentQuote(next);
+    const needsReview = changedScope || unpricedAddition || !!conversation?.cancellationRequested;
+    next.pricingStale = isStale(next) || (!!next.pricingEvaluation && needsReview);
+    if (next.coordinationSummary && needsReview) next.coordinationSummary.status = 'REVIEW_REQUIRED';
+    if (unpricedAddition && result.lead.status !== 'HUMAN_HANDOFF') {
+      next.customer.lead.status = 'HUMAN_HANDOFF';
+      next.customer.nextQuestion = next.customer.requirements.nextQuestion = null;
+      if (next.customer.lead.conversation) delete next.customer.lead.conversation.followUp;
+      next.customer.responseText = [result.acknowledgement, quote?.acceptance
+        ? 'האישור הקודם נשמר לפרטים שאושרו בלבד. התוספת דורשת בדיקה ותמחור נפרדים.'
+        : 'התוספת לא נכללה במחיר הקודם. נדרשת בדיקה של בעל העסק.', handoffText].filter(Boolean).join(' ');
+    }
+    append(next, next.customer.responseText, 'AGENT', now.toISOString());
+    next.revision++;
+    return next;
+  }
   // Material-looking questions were sent through extraction first. If no new fact
   // could be represented, their unanswered condition still blocks acceptance.
-  const unresolvedReply = isConditionalQuoteReply(latestText) || /[?？]/u.test(latestText);
-  const changedScope = quote !== null && quote.scopeFingerprint !== quoteScopeFingerprint(next.customer.lead.moveDetails);
+  const conditional = isConditionalQuoteReply(latestText);
+  const unresolvedReply = conditional || /[?？]/u.test(latestText)
+    || (conversation?.callbackRequested && !prior?.callbackRequested) || (conversation?.serviceAsked && !prior?.serviceAsked);
   if (quote && (quote.status === 'SENT' || quote.status === 'ACCEPTED')) {
-    if (changedScope || unresolvedReply) {
+    if (conversation?.pendingChange && !changedScope) {
+      // Suspend only the quote question. A confirmation is never an acceptance.
+      next.activeQuoteQuestionId = null;
+      next.customer.lead.status = quote.status === 'ACCEPTED' ? 'WON' : 'COLLECTING_INFORMATION';
+      if (competingRequest(latestText, result, !!prior?.pendingChange)) {
+        invalidateSentQuote(next);
+        next.pricingStale = next.pricingEvaluation !== null;
+        if (next.coordinationSummary) next.coordinationSummary.status = 'REVIEW_REQUIRED';
+        next.customer.responseText = [result.acknowledgement, quote.acceptance
+          ? 'האישור הקודם נשמר. הבקשה הנוספת דורשת בדיקה.'
+          : 'בעקבות הבקשה הנוספת, הצעת המחיר הקודמת דורשת אישור מחדש.', result.nextQuestion?.text].filter(Boolean).join(' ');
+      }
+    } else if (changedScope || unresolvedReply) {
       invalidateSentQuote(next);
       next.pricingStale = next.pricingEvaluation !== null;
       next.customer.nextQuestion = null;
-      if (quote.acceptance || (!changedScope && unresolvedReply)) {
+      // A tentative item does not settle a condition attached to acceptance.
+      if (quote.acceptance || (!changedScope && unresolvedReply) || (conditional && !changedFacts)) {
         next.customer.lead.status = 'HUMAN_HANDOFF';
         if (next.coordinationSummary) next.coordinationSummary.status = 'REVIEW_REQUIRED';
         next.customer.responseText = quote.acceptance
@@ -281,17 +355,18 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
         next.customer.responseText = 'הפרטים השתנו, הצעת המחיר הקודמת דורשת אישור מחדש. '
           + (result.nextQuestion?.text ?? 'הפרטים יעברו לבדיקה ותמחור אצל בעל העסק.');
       }
-      if (changedScope && result.acknowledgement) {
-        next.customer.responseText = `${result.acknowledgement} ${next.customer.responseText}`;
-      }
     } else if (quote.status === 'ACCEPTED') {
       next.customer.lead.status = 'WON';
       next.customer.nextQuestion = null;
       next.customer.responseText = 'אישורך להצעת המחיר נשמר. ההובלה ממתינה לתיאום ידני מחוץ להדגמה; מועד ההובלה עדיין לא שוריין ולא הוקצה צוות.';
-    } else if (state.activeQuoteQuestionId === quote.id && !state.pendingOwnerQuestion) {
+    } else if ((state.activeQuoteQuestionId === quote.id || prior?.pendingChange) && !state.pendingOwnerQuestion) {
+      next.activeQuoteQuestionId = quote.id;
       next.customer.lead.status = 'QUOTE_SENT';
       next.customer.nextQuestion = { text: quoteAcceptanceQuestion, requirements: [] };
       next.customer.responseText = `הצעת המחיר בסך ${quote.approvedAmount.toLocaleString('he-IL')} ₪ ממתינה לתשובתך. ${quoteAcceptanceQuestion}`;
+    }
+    if (result.acknowledgement && !next.customer.responseText.startsWith(result.acknowledgement)) {
+      next.customer.responseText = `${result.acknowledgement} ${next.customer.responseText}`;
     }
     syncCustomerQuote(next);
     next.revision++;
@@ -305,13 +380,15 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
     }
     if (state.customer.lead.status === 'QUOTE_SENT') next.customer.responseText = 'הפרטים השתנו, הצעת המחיר הקודמת דורשת אישור מחדש. ' + next.customer.responseText;
   }
-  if (['AWAITING_REVIEW', 'READY_FOR_PRICING'].includes(next.customer.lead.status) && !next.customer.nextQuestion) {
+  if (['AWAITING_REVIEW', 'READY_FOR_PRICING'].includes(next.customer.lead.status) && !next.customer.nextQuestion
+    && !hasPendingScope(next)) {
     const reviewResponse = [next.customer.acknowledgement, 'הפרטים ממתינים לבדיקה ותמחור אצל בעל העסק.'].filter(Boolean).join(' ');
     next.customer.responseText = state.customer.lead.status === 'QUOTE_SENT'
       ? 'הפרטים השתנו, הצעת המחיר הקודמת דורשת אישור מחדש. ' + reviewResponse : reviewResponse;
   }
   next.revision++;
-  if (!next.pricingEvaluation && ((result.requirements.readyForPricing && next.customer.lead.status === 'READY_FOR_PRICING')
+  if (!next.pricingEvaluation && !hasPendingScope(next)
+    && ((result.requirements.readyForPricing && next.customer.lead.status === 'READY_FOR_PRICING')
     || (next.customer.lead.status === 'COLLECTING_INFORMATION' && !next.customer.nextQuestion && ownerSnapshot(next).actions.recalculate))) next = generatePricing(next, now);
   syncCustomerQuote(next);
   append(next, next.customer.responseText, 'AGENT', now.toISOString());

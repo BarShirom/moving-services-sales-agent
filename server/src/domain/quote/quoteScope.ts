@@ -7,6 +7,7 @@ export function quoteScopeFingerprint(scope: MoveDetails): string {
   const facts = {
     items: scope.items.map(item => ({
       type: item.type, quantity: item.quantity, description: item.description, sizeCategory: item.sizeCategory,
+      characteristics: item.characteristics,
       dimensions: { width: item.dimensions.width, height: item.dimensions.height, depth: item.dimensions.depth },
       requiresDisassembly: item.requiresDisassembly, requiresAssembly: item.requiresAssembly,
     })),
