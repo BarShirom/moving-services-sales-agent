@@ -1192,6 +1192,47 @@ for (const acceptingQuote of [false, true]) {
   });
 }
 
+test('recovery keeps a cancellation draft without rebinding it to a resumed quote', async t => {
+  const sample = sampleOwnerState();
+  const offer = applyOwnerAction(sample, { action: 'APPROVE', leadId: sample.customer.lead.id,
+    revision: sample.revision, pricingEvaluationId: sample.pricingEvaluation!.id,
+    reviewedPhotoItemIndices: ownerSnapshot(sample).pendingPhotoItemIndices });
+  async function turn(state: typeof offer, text: string) {
+    return acceptCustomerResult(state, await processCustomerMessageWithExtractor(state.customer.lead, text, {
+      lastQuestion: state.customer.nextQuestion!, extractor: () => ({}),
+    }));
+  }
+  const cancelling = await turn(offer, 'אני רוצה לבטל את ההובלה');
+  const resumed = ownerTransport(await turn(cancelling, 'לא'));
+  const confirmationId = cancelling.customer.nextQuestion!.confirmationId;
+  assert.ok(confirmationId);
+  const attempts: unknown[] = [];
+  const container = await mount(t, async (url, init) => {
+    if (attempts.length) return resumed.fetch(url, init);
+    if (url === '/api/demo/owner') return Response.json(ownerSnapshot(cancelling));
+    attempts.push(JSON.parse(init!.body as string));
+    return Response.json({ error: { code: 'STALE_REVIEW', message: 'השאלה השתנתה.' } }, { status: 409 });
+  });
+  await draft(container, 'כן');
+  await click(container, '.send-button');
+  assert.deepEqual(attempts, [{ message: 'כן', confirmationId }]);
+  await buttonNamed(container, 'רענון השיחה');
+  const field = element<HTMLTextAreaElement>(container, '#customer-message');
+  assert.equal(field.value, 'כן');
+  assert.equal(element<HTMLButtonElement>(container, '.send-button').disabled, true);
+  assert.match(element(container, '#composer').textContent!, /השאלה השתנתה/);
+  await act(async () => {
+    field.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+  });
+  assert.deepEqual(resumed.messages, []);
+  assert.equal(ownerSnapshot(resumed.current).coordinationSummary, null);
+  await draft(container, 'אני מאשר את ההצעה');
+  await click(container, '.send-button');
+  assert.deepEqual(resumed.messages, [{ message: 'אני מאשר את ההצעה',
+    quoteId: offer.customer.quote!.id, quoteVersion: offer.customer.quote!.version }]);
+  assert.equal(resumed.current.coordinationSummary?.status, 'PENDING');
+});
+
 test('an expired owner mutation clears finalization and is never replayed after explicit session recovery', async t => {
   const initial = sampleOwnerState();
   const fresh = freshOwnerState();

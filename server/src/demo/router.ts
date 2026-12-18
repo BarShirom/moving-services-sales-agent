@@ -10,6 +10,7 @@ import { admittedClientIP } from './clientIdentity.js';
 import { AIExtractionError } from '../integrations/openai/errors.js';
 import { AIWindowError } from '../safety/aiWindow.js';
 import { ownerActionSchema, reviewTokenSchema, OwnerWorkflowError } from '../domain/ownerReview/types.js';
+import { isQuoteAcceptance } from '../domain/quote/quoteScope.js';
 import { acceptCustomerResult, applyOwnerAction, assertReviewToken, freshOwnerState, generatePricing,
   handleQuoteReply, ownerSnapshot, recordHandoffMessage, sampleOwnerState } from './ownerWorkflow.js';
 
@@ -87,7 +88,10 @@ export function createDemoRouter(extractor: MessageExtractor = extractMessageWit
     const session = current(response);
     const parsed = messageBody.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: { code: 'INVALID_MESSAGE', message: 'יש להזין הודעה באורך של עד 4,000 תווים.' } }); return; }
-    if (parsed.data.confirmationId !== session.state.customer.nextQuestion?.confirmationId) {
+    // Tabs share a session. Never bind an unaddressed "yes" to a newly active offer.
+    const unboundAcceptance = session.state.activeQuoteQuestionId !== null
+      && parsed.data.quoteId === undefined && isQuoteAcceptance(parsed.data.message);
+    if (unboundAcceptance || parsed.data.confirmationId !== session.state.customer.nextQuestion?.confirmationId) {
       response.status(409).json({ error: { code: 'STALE_REVIEW', message: 'השאלה השתנתה. רעננו את השיחה וענו על השאלה העדכנית.' } });
       return;
     }

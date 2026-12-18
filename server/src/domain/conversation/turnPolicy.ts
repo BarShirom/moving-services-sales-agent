@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { currentScope, removalScope, type RemovalScope } from './removal.js';
 import { changeQuestion, names, type PendingChange } from './inventory.js';
 import type { Lead } from '../lead.js';
@@ -156,8 +157,9 @@ export function planTurn(
       memory.removalScope = removalScope(lead, scope?.types ?? [], valid ? scope.targets : []);
     }
     const question = changeQuestion(memory.pendingChange, lead);
-    next = { text: question, requirements: [{ id: 'item.inclusion' }] };
-    if (memory.removalScope) next.confirmationId = memory.removalScope.confirmationId;
+    // A delayed answer to a cancellation or handoff must expire with that prompt too.
+    next = { text: question, requirements: [{ id: 'item.inclusion' }],
+      confirmationId: memory.removalScope?.confirmationId ?? randomUUID() };
     memory.followUp = { kind: 'change', text: question };
   } else if (memory.possibleItems.length && (!next || next.requirements[0]?.id === 'items')) {
     next = null;

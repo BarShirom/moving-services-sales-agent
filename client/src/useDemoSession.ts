@@ -69,7 +69,14 @@ export function useDemoSession() {
   const inFlight = useRef<symbol | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
   const [operation, setOperation] = useState<Operation | null>('initial');
-  const [text, setText] = useState('');
+  // A refresh may change what "yes" means. Keep the text, but never transfer
+  // a draft to a different decision without an edit. A resumed quote has a new message.
+  const promptId = state?.nextQuestion?.confirmationId
+    ?? (state?.lead.status === 'QUOTE_SENT' ? state.lead.messages.at(-1)?.id : undefined);
+  const [draft, setDraft] = useState<{ text: string; promptId?: string }>({ text: '' });
+  const text = draft.text;
+  const staleDraft = !!text.trim() && !!promptId && promptId !== draft.promptId;
+  const setText = (value: string) => setDraft({ text: value, promptId });
   const [error, setError] = useState('');
   const [errorCode, setErrorCode] = useState('');
   const [failedSend, setFailedSend] = useState(false);
@@ -165,7 +172,7 @@ export function useDemoSession() {
           const minRevision = kind === 'reset' ? 0 : (expected?.minRevision ?? 0) + (repeated ? 0 : 1);
           commit({ customer: result, owner: null, minRevision });
           setOperation('refresh');
-          if (kind !== 'accept') setText('');
+          if (kind !== 'accept') setDraft({ text: '' });
           if (kind === 'reset') setNotice('התחלנו הדגמה חדשה. השיחה וההצעה הקודמות הוסרו.');
         }
         const next = result && 'customer' in result ? result : await ownerRequest();
@@ -235,7 +242,7 @@ export function useDemoSession() {
   }, [run, handleError]);
 
   async function send() {
-    if (blocked || messageCooldown || !text.trim() || !state) return;
+    if (blocked || messageCooldown || staleDraft || !text.trim() || !state) return;
     const quote = !state.lead.conversation?.pendingChange && state.quote && ['SENT', 'ACCEPTED'].includes(state.quote.status) ? state.quote : undefined;
     await run(snapshot, 'send', () => demoRequest('/message', text, quote, state));
   }
@@ -278,7 +285,7 @@ export function useDemoSession() {
   }
 
   return {
-    state, owner, text, setText, error, errorCode, failedSend, notice, expired, loading, needsRefresh,
+    state, owner, text, setText, staleDraft, error, errorCode, failedSend, notice, expired, loading, needsRefresh,
     pending, confirmation, busy, blocked, retrySeconds, aiRetrySeconds,
     messageCooldown, knownAiUnavailable, recoveryVersion, send, acceptQuote,
     reset, requestReset, cancelReset: () => setConfirmation(false), act, recalculate,

@@ -213,6 +213,11 @@ Owner mutations require Lead identity and revision; finalization also references
 
 Acceptance checks the current quote, active question, owner decision and commercial-scope fingerprint. Ordinary elevator answers cannot accept a quote. Changed work invalidates an unaccepted quote or moves accepted work to review while preserving its immutable accepted scope. Repeated acceptance does not duplicate the acceptance or coordination summary. Questions/objections can hand off without becoming acceptance or automatically becoming `LOST`.
 
+Both typed acceptance and the approval button must identify the displayed quote by `quoteId` and `quoteVersion`.
+For removal, cancellation or handoff prompts, echo `nextQuestion.confirmationId` on every reply to that prompt.
+A stale binding returns HTTP 409 (`STALE_REVIEW`) before extraction. After refresh the client retains the draft
+and requires an edit before sending it against a different decision.
+
 `WON` means commercial acceptance only. The owner receives a coordination summary from the accepted scope, including unresolved details and acknowledgements. No crew, availability or reserved appointment is invented. During human takeover, messages are recorded without resuming AI collection.
 
 ## Demo HTTP API
@@ -221,7 +226,7 @@ Acceptance checks the current quote, active question, owner decision and commerc
 | --- | --- |
 | `GET /api/health` | Product identity and health; no extraction |
 | `GET /api/demo` | Customer-safe Lead/conversation and quote snapshot |
-| `POST /api/demo/message` | Customer message; optional paired quote ID/version from the client |
+| `POST /api/demo/message` | Customer message with the current confirmation ID when present, or the quote ID and version for acceptance |
 | `POST /api/demo/reset` | Clear only the current browser's in-memory session |
 | `GET /api/demo/owner` | Pricing, reviews, quote history, available actions and coordination summary |
 | `POST /api/demo/owner/sample` | Synthetic owner-review sample for tests and guarded verification; no visitor-facing loading action |

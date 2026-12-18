@@ -132,6 +132,7 @@ function CustomerView({ session }: { session: Session }) {
     owner,
     text,
     setText,
+    staleDraft,
     busy,
     pending,
     blocked,
@@ -275,6 +276,11 @@ function CustomerView({ session }: { session: Session }) {
             void send();
           }}
         >
+          {staleDraft && (
+            <p className="feedback" id="draft-warning" role="status">
+              השאלה השתנתה. הטיוטה נשמרה. ערכו אותה לפני השליחה.
+            </p>
+          )}
           <label className="sr" htmlFor="customer-message">
             הודעת הלקוח
           </label>
@@ -289,7 +295,7 @@ function CustomerView({ session }: { session: Session }) {
               disabled={blocked || !state}
               rows={1}
               placeholder="כתבו הודעה…"
-              aria-describedby="privacy"
+              aria-describedby={staleDraft ? 'privacy draft-warning' : 'privacy'}
               onKeyDown={event => {
                 if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -297,7 +303,7 @@ function CustomerView({ session }: { session: Session }) {
                 }
               }}
             />
-            <button type="submit" className="cta send-button" disabled={blocked || messageCooldown || !text.trim() || !state}>
+            <button type="submit" className="cta send-button" disabled={blocked || messageCooldown || staleDraft || !text.trim() || !state}>
               <Icon name="send" />
               {pending === 'send' ? 'מעבד…' : 'שליחה'}
             </button>

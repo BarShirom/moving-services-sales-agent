@@ -268,7 +268,8 @@ test('failed extraction after a sent quote is atomic; later accepted scope chang
   const sent = await sendQuote(app);
   assert.equal((await app.post('/message', { message: 'תקלה סינתטית' })).status, 502);
   assert.deepEqual(await app.owner(), sent);
-  assert.equal((await app.post('/message', { message: 'מאשר' })).status, 200);
+  assert.equal((await app.post('/message', { message: 'מאשר', quoteId: sent.currentQuote!.id,
+    quoteVersion: sent.currentQuote!.version })).status, 200);
   const accepted = await app.owner();
   assert.equal((await app.post('/message', { message: 'סגור, רק שהפריקה עכשיו בקומה 4' })).status, 200);
   const changed = await app.owner();
@@ -277,6 +278,66 @@ test('failed extraction after a sent quote is atomic; later accepted scope chang
   assert.deepEqual(changed.currentQuote?.scope, accepted.currentQuote?.scope);
   assert.deepEqual(changed.currentQuote?.acceptance, accepted.currentQuote?.acceptance);
   assert.equal(changed.customer.nextQuestion, null);
+});
+
+test('a delayed yes to cancellation cannot accept the resumed offer in another tab', async t => {
+  const calls: string[] = [];
+  const app = await api(t, ({ text }) => { calls.push(text); return {}; });
+  await app.post('/owner/sample', token(await app.owner()));
+  const review = await app.owner();
+  assert.equal((await app.post('/owner/action', finalize(review, 900))).status, 200);
+  const quote = (await app.owner()).currentQuote!;
+  const binding = { quoteId: quote.id, quoteVersion: quote.version };
+  const cancel = 'אני רוצה לבטל את ההובלה';
+  assert.equal((await app.post('/message', { message: cancel, ...binding })).status, 200);
+  const question = await app.customer();
+  assert.equal(question.lead.conversation?.pendingChange?.kind, 'cancel');
+  const confirmationId = question.nextQuestion!.confirmationId;
+  assert.ok(confirmationId);
+  const lateReply = { message: 'כן', confirmationId };
+  assert.equal((await app.post('/message', { message: 'לא', confirmationId })).status, 200);
+  const resumed = await app.owner();
+  assert.equal(resumed.customer.lead.status, 'QUOTE_SENT');
+  assert.deepEqual(resumed.currentQuote, quote);
+  assert.equal(resumed.coordinationSummary, null);
+  for (const body of [lateReply, { ...lateReply, ...binding }, { message: 'כן' }, { message: 'אני מאשרת את ההצעה' }]) {
+    const conflict = await app.post('/message', body);
+    assert.equal(conflict.status, 409);
+    const result = await conflict.json() as { error: { code: string } };
+    assert.equal(result.error.code, 'STALE_REVIEW');
+    assert.deepEqual(await app.owner(), resumed);
+  }
+  assert.deepEqual(calls, [cancel]);
+  assert.equal((await app.post('/message', { message: 'כן', ...binding })).status, 200);
+  const won = await app.owner();
+  assert.equal(won.coordinationSummary?.acceptedAmount, 900);
+  assert.equal(won.coordinationSummary?.status, 'PENDING');
+  assert.deepEqual(calls, [cancel]);
+});
+
+test('only a reply to the current cancellation prompt can mark a manual cancellation request', async t => {
+  const app = await api(t, () => ({}));
+  const message = 'אני רוצה לבטל את ההובלה';
+  const ask = async () => {
+    assert.equal((await app.post('/message', { message })).status, 200);
+    const id = (await app.customer()).nextQuestion?.confirmationId;
+    assert.ok(id);
+    return id;
+  };
+  const first = await ask();
+  assert.equal((await app.post('/message', { message: 'לא', confirmationId: first })).status, 200);
+  const current = await ask();
+  assert.notEqual(first, current);
+  const pending = await app.owner();
+  for (const confirmationId of [undefined, first]) {
+    assert.equal((await app.post('/message', { message: 'כן', confirmationId })).status, 409);
+    assert.deepEqual(await app.owner(), pending);
+  }
+  assert.equal((await app.post('/message', { message: 'כן', confirmationId: current })).status, 200);
+  const stopped = await app.owner();
+  assert.equal(stopped.customer.lead.conversation?.cancellationRequested, true);
+  assert.equal(stopped.customer.lead.status, 'HUMAN_HANDOFF');
+  assert.equal(stopped.coordinationSummary, null);
 });
 
 test('a stale customer screen cannot accept a superseded quote', async t => {
