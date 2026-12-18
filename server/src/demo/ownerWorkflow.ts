@@ -6,6 +6,7 @@ import { definiteItem, plural, singular } from '../domain/itemDisplay.js';
 import { evaluateRequirements } from '../domain/requirements/evaluateRequirements.js';
 import { buildConversationResponse, handoffText } from '../domain/conversation/buildConversationResponse.js';
 import { hasConversationRequest, recognizeIntents } from '../domain/conversation/intents.js';
+import { hasUnappliedAddition } from '../domain/conversation/furnitureList.js';
 import { buildPricingInput, isPricingEvaluationCurrent } from '../domain/pricing/buildPricingInput.js';
 import { calculatePrice } from '../domain/pricing/calculatePrice.js';
 import { ownerActionSchema, OwnerWorkflowError, type OwnerAction, type ReviewToken } from '../domain/ownerReview/types.js';
@@ -300,13 +301,22 @@ export function acceptCustomerResult(state: OwnerDemoState, result: DemoSnapshot
   const changedFacts = quote !== null && quote.scopeFingerprint !== quoteScopeFingerprint(result.lead.moveDetails);
   const changedScope = quote !== null && (changedFacts
     || !!conversation?.possibleItems.length || !!conversation?.pendingHouseNumbers?.length || (!!prior?.pendingChange && isStale(next)));
-  if (result.lead.status === 'HUMAN_HANDOFF') {
+  // A separate pending confirmation must never revive pricing that omits an addition.
+  const unpricedAddition = !!next.pricingEvaluation && hasUnappliedAddition(latestText, state.customer.lead, result.lead);
+  if (result.lead.status === 'HUMAN_HANDOFF' || unpricedAddition) {
     invalidateSentQuote(next);
-    next.pricingStale = isStale(next) || (!!next.pricingEvaluation && (changedScope || !!conversation?.cancellationRequested));
-    if (next.coordinationSummary && (changedScope || conversation?.cancellationRequested)) {
-      next.coordinationSummary.status = 'REVIEW_REQUIRED';
+    const needsReview = changedScope || unpricedAddition || !!conversation?.cancellationRequested;
+    next.pricingStale = isStale(next) || (!!next.pricingEvaluation && needsReview);
+    if (next.coordinationSummary && needsReview) next.coordinationSummary.status = 'REVIEW_REQUIRED';
+    if (unpricedAddition && result.lead.status !== 'HUMAN_HANDOFF') {
+      next.customer.lead.status = 'HUMAN_HANDOFF';
+      next.customer.nextQuestion = next.customer.requirements.nextQuestion = null;
+      if (next.customer.lead.conversation) delete next.customer.lead.conversation.followUp;
+      next.customer.responseText = [result.acknowledgement, quote?.acceptance
+        ? 'האישור הקודם נשמר לפרטים שאושרו בלבד. התוספת דורשת בדיקה ותמחור נפרדים.'
+        : 'התוספת לא נכללה במחיר הקודם. נדרשת בדיקה של בעל העסק.', handoffText].filter(Boolean).join(' ');
     }
-    append(next, result.responseText, 'AGENT', now.toISOString());
+    append(next, next.customer.responseText, 'AGENT', now.toISOString());
     next.revision++;
     return next;
   }

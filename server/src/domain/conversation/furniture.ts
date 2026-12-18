@@ -6,7 +6,7 @@ import { itemCharacteristicsSchema, type ItemCharacteristics } from '../furnitur
 import type { Lead, MoveItem } from '../lead.js';
 import type { NextQuestion } from '../requirements/types.js';
 import { REFRIGERATOR_SIZES } from '../extraction/patterns.js';
-import { byItem, colorOf, count, explicitQuantity, furniture, listUnits, type Mention } from './furnitureList.js';
+import { additionKind, byItem, colorOf, count, explicitQuantity, furniture, listUnits, type Mention } from './furnitureList.js';
 import { clausesOf, mentions } from './intentEvidence.js';
 import { byDescriptor } from './removal.js';
 import type { PossibleItem } from './targetedReply.js';
@@ -128,20 +128,25 @@ export function explicitInventory(text: string, type: PossibleItem): MoveItem[] 
 }
 
 // An aggregate patch cannot describe a particular new unit. Restore the
-// pre-turn facts first, then accept only a clearly different extra unit or
+// pre-turn facts first, then accept only a clearly identified extra unit or
 // a complete allocation of a previously bare, known quantity.
 function refineExisting(current: Lead, type: PossibleItem, old: MoveItem, merged: MoveItem, parts: Mention[], include: boolean) {
   const items = current.moveDetails.items;
   const at = items.indexOf(merged);
   const part = parts[0];
-  if (include && parts.length === 1 && /(?:^| )עוד(?: אחת| אחד| 1)?$/u.test(part.before)) {
+  const addition = parts.length === 1 && additionKind(part);
+  if (addition) {
     items[at] = structuredClone(old);
-    if (/(?:ים|ות)$/u.test(part.noun) || unsafe.test(part.before + ' ' + part.after)) return true;
-    const extra = variant(type, part.after, 1);
+    if (addition === 'group') return true;
+    const declared = /^(?:יש (?:לי |לנו )?(?:גם )?)?עוד(?: אחד| אחת| 1)?$/u.test(part.before);
+    if (!affirmativeManual(part, include || declared)) return true;
+    const extra = variant(type, part.after.replace(/^נוס(?:ף|פת) /u, ''), 1);
     const distinct = (['color', 'bedType', 'doorCount', 'sofaShape', 'seatingCapacity'] as const)
       .some(key => old.characteristics?.[key] && extra.characteristics?.[key] &&
         old.characteristics[key] !== extra.characteristics[key]);
-    if (distinct || (old.sizeCategory && extra.sizeCategory && old.sizeCategory !== extra.sizeCategory)) items.push(extra);
+    // An explicit additional appliance can have the same size band. Keep separate
+    // photo, dimensions and service requirements even if the model supplied a total.
+    if (distinct || (type === 'refrigerator' && extra.sizeCategory)) items.push(extra);
     return true;
   }
   if (!old.quantity || old.quantity < 2) return false;

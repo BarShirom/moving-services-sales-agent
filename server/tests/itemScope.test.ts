@@ -179,6 +179,81 @@ test('partial removal after owner approval suspends acceptance and invalidates t
   assert.equal(generatePricing(changed).pricingEvaluation?.humanApprovalRequired, true);
 });
 
+test('an explicit extra fridge of the same size invalidates the offer without reusing the first fridge details', async () => {
+  const ready = sampleOwnerState();
+  const sent = applyOwnerAction(ready, { action: 'APPROVE', leadId: ready.customer.lead.id, revision: ready.revision,
+    pricingEvaluationId: ready.pricingEvaluation!.id, reviewedPhotoItemIndices: ownerSnapshot(ready).pendingPhotoItemIndices });
+  for (const text of ['תוסיפו עוד מקרר גדול', 'תוסיפו מקרר גדול נוסף', 'יש לי עוד מקרר גדול']) {
+    const changed = await turn(sent, text, {
+      moveDetails: { items: [{ type: 'refrigerator', quantity: 2, sizeCategory: 'LARGE', dimensions: { width: 90 } }] },
+    });
+    assert.equal(changed.customer.quote?.status, 'INVALIDATED', text);
+    assert.equal(changed.activeQuoteQuestionId, null);
+    assert.equal(changed.pricingStale, true);
+    assert.equal(ownerSnapshot(changed).actions.approve, false);
+    assert.deepEqual(changed.quotes, [{ ...sent.quotes[0], status: 'INVALIDATED' }]);
+    assert.deepEqual(changed.pricingHistory, sent.pricingHistory);
+    assert.deepEqual(changed.reviews, sent.reviews);
+    assert.deepEqual(items(changed).slice(0, 2), items(sent));
+    const added = items(changed)[2];
+    assert.deepEqual([added.quantity, added.sizeCategory, added.photoStatus], [1, 'LARGE', 'REQUIRED']);
+    assert.deepEqual(added.dimensions, { width: null, height: null, depth: null });
+    assert.equal(added.requiresAssembly, null);
+    assert.deepEqual(question(changed).requirements, [{ id: 'item.photo', itemIndex: 2 }]);
+    assert.equal(handleQuoteReply(changed, 'כן'), null);
+    assert.deepEqual(items(await turn(changed, text)), items(changed));
+  }
+  const repeated = await turn(sent, 'המקרר גדול', { moveDetails: { items: [{ type: 'refrigerator', sizeCategory: 'LARGE' }] } });
+  assert.deepEqual(items(repeated), items(sent));
+  assert.equal(repeated.customer.quote?.status, 'SENT');
+  const accepted = handleQuoteReply(sent, 'כן')!;
+  const revised = await turn(accepted, 'תוסיפו עוד מקרר גדול');
+  assert.deepEqual(revised.quotes, accepted.quotes);
+  assert.deepEqual(revised.coordinationSummary, { ...accepted.coordinationSummary, status: 'REVIEW_REQUIRED' });
+
+  // A missing size or a group delta cannot silently revive the offer or become a new total.
+  for (const text of ['תוסיפו עוד מקרר', 'תוסיפו עוד שני מקררים גדולים', 'יש לי 2 מקררים נוספים']) {
+    const unresolved = await turn(sent, text, { moveDetails: { items: [{ type: 'refrigerator', quantity: 2 }] } });
+    assert.deepEqual(items(unresolved), items(sent), text);
+    assert.equal(unresolved.customer.quote?.status, 'INVALIDATED', text);
+    assert.equal(unresolved.customer.lead.status, 'HUMAN_HANDOFF');
+    assert.equal(unresolved.activeQuoteQuestionId, null);
+    assert.equal(handleQuoteReply(unresolved, 'כן'), null);
+  }
+  const denial = await turn(sent, 'אין עוד מקרר גדול');
+  assert.deepEqual(items(denial), items(sent));
+  assert.equal(denial.customer.quote?.status, 'SENT');
+  assert.equal(denial.customer.lead.status, 'QUOTE_SENT');
+  const staying = await turn(sent, 'יש לי עוד מקרר גדול אבל הוא נשאר בבית');
+  assert.deepEqual(items(staying), items(sent));
+  assert.equal(staying.activeQuoteQuestionId, null);
+});
+
+test('an unresolved addition blocks the old price even alongside a separate removal or cancellation', async () => {
+  const ready = sampleOwnerState();
+  const sent = applyOwnerAction(ready, { action: 'APPROVE', leadId: ready.customer.lead.id, revision: ready.revision,
+    pricingEvaluationId: ready.pricingEvaluation!.id, reviewedPhotoItemIndices: ownerSnapshot(ready).pendingPhotoItemIndices });
+  const accepted = handleQuoteReply(sent, 'כן')!;
+  for (const state of [ready, sent, accepted]) {
+    for (const text of ['תוציאו את הארגזים. יש לי עוד מקרר', 'אני רוצה לבטל את ההובלה. יש לי עוד שני מקררים גדולים']) {
+      const next = await turn(state, text);
+      assert.deepEqual(items(next), items(state));
+      assert.equal(next.pricingStale, true);
+      assert.equal(next.customer.lead.status, 'HUMAN_HANDOFF');
+      assert.equal(next.customer.nextQuestion, null);
+      assert.equal(next.activeQuoteQuestionId, null);
+      assert.equal(handleQuoteReply(next, 'כן'), null);
+      const actions = ownerSnapshot(next).actions;
+      assert.equal(actions.approve || actions.adjust || actions.recalculate, false);
+      if (state === sent) assert.equal(next.customer.quote?.status, 'INVALIDATED');
+      if (state === accepted) {
+        assert.deepEqual(next.quotes, accepted.quotes);
+        assert.equal(next.coordinationSummary?.status, 'REVIEW_REQUIRED');
+      } else assert.equal(next.coordinationSummary, null);
+    }
+  }
+});
+
 test('a compound or tentative selection cannot overwrite the total or be confirmed as a previous target', async () => {
   const original = await turn(freshOwnerState(), 'יש 10 ארגזים', { moveDetails: { items: [{ type: 'box', quantity: 10 }] } });
   const open = await turn(original, 'תוציאו את הארגזים');

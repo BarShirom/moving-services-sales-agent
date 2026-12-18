@@ -30,6 +30,28 @@ export function explicitQuantity({ before, noun, after }: Mention) {
 }
 
 const plural = /(?:ים|ות)$/u;
+
+// The unit marker must qualify this noun, not another item or service in the message.
+export function additionKind({ before, noun, after }: Mention) {
+  if (!noun) return;
+  if (plural.test(noun)) {
+    if (/(?:^| )ו?עוד(?: \S+)?$/u.test(before) || /^(?:(?:קטנים|רגילים|גדולים) )?נוספ(?:ים|ות)(?: |$)/u.test(after)) return 'group';
+  } else if (/(?:^| )ו?עוד(?: אחת| אחד| 1)?$/u.test(before)
+    || /^(?:(?:אחד|אחת|קטן|רגיל|גדול) )?נוס(?:ף|פת)(?: |$)/u.test(after)) return 'single';
+}
+
+// An unrelated edit (e.g. a floor change) does not account for an extra item.
+export function hasUnappliedAddition(text: string, previous: Lead, current: Lead) {
+  const units = (lead: Lead, type: PossibleItem) => lead.moveDetails.items.reduce((total, item) =>
+    total + (item.type === type ? item.quantity ?? 1 : 0), 0);
+  return clausesOf(text).some(clause => itemSpans(clause.replace(/\s+/gu, ' ')).some(part => {
+    if (!additionKind(part) || /(?:^| )אין(?: לי| לנו)?(?: עוד)?$/u.test(part.before)
+      || current.conversation?.possibleItems.includes(part.type)) return false;
+    const before = units(previous, part.type);
+    return before > 0 && units(current, part.type) <= before;
+  }));
+}
+
 type Color = NonNullable<ItemCharacteristics['color']>;
 const colors = new Map<string, { masculine: Color; feminine: Color }>();
 for (const masculine of itemColorSchema.options.filter(c => !c.endsWith('ה'))) {
@@ -64,6 +86,11 @@ export function byItem(text: string, lastQuestion?: NextQuestion, previous?: Lea
   let last: Mention | undefined;
   for (const clause of clauses) {
     const found = itemSpans(clause);
+    // "I have another fridge, but it stays here" is not a confirmed extra unit.
+    if (!found.length && last && additionKind(last) && /^(?:הוא|היא) נשאר(?:ת)?(?: |$)/u.test(clause)) {
+      last.after = (last.after + ' ' + clause).trim();
+      continue;
+    }
     // Lists can be split by commas or a colon. Only continue a plural heading
     // when the next fragment starts with a unit or a distinguishing attribute.
     const prefix = found[0]?.before ?? clause;
