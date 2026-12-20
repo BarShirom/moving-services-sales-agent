@@ -39,11 +39,22 @@ export interface AIWindowPermit {
   rotationVerifiedAt: string;
 }
 
+export const ADDITIONAL_ALLOWANCE_LIMITS = Object.freeze({ attempts: 50, reservedMicros: 1_000_000 });
+
+interface AdditionalAllowance {
+  operatorApprovalRef: string;
+  attempts: number;
+  reservedMicros: number;
+  /** SHA-256 of the exact journal after the old writer stopped, including the last LF. */
+  journalSha256: string;
+}
+
 /** Separate release policy; never reopens or changes a version-one trial. */
 export interface PublicBetaPermit extends Omit<AIWindowPermit, 'version'> {
   version: 2;
   mode: 'public_beta';
   imageDigest: string;
+  additionalAllowance?: Readonly<AdditionalAllowance>;
 }
 type AdmissionPermit = AIWindowPermit | PublicBetaPermit;
 
@@ -138,7 +149,7 @@ export function validateAIWindowPermit(value: unknown): AIWindowPermit {
 export function validatePublicBetaPermit(value: unknown): PublicBetaPermit {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AIWindowError('invalid_permit');
   const permit = value as PublicBetaPermit;
-  const keys = new Set(['version', 'mode', 'imageDigest', 'windowId', 'startsAt', 'expiresAt', 'maxAttempts',
+  const keys = new Set(['version', 'mode', 'imageDigest', 'additionalAllowance', 'windowId', 'startsAt', 'expiresAt', 'maxAttempts',
     'maxReservedUnits', 'maxReservedMicros', 'projectId', 'operatorApprovalRef', 'credentialKeyId',
     'rotatedFromKeyId', 'credentialExpiresAt', 'rotationVerifiedAt']);
   const start = utc(permit.startsAt), end = utc(permit.expiresAt);
@@ -154,6 +165,18 @@ export function validatePublicBetaPermit(value: unknown): PublicBetaPermit {
     || permit.credentialKeyId === permit.rotatedFromKeyId
     || !Number.isFinite(verified) || verified > start || verified < start - 7 * 86_400_000
     || !Number.isFinite(credentialEnd)) throw new AIWindowError('invalid_permit');
+  if (Object.hasOwn(permit, 'additionalAllowance')) {
+    const grant = permit.additionalAllowance;
+    if (!grant || typeof grant !== 'object' || Array.isArray(grant)
+      || Object.keys(grant).sort().join(',') !== 'attempts,journalSha256,operatorApprovalRef,reservedMicros'
+      || !label(grant.operatorApprovalRef) || grant.operatorApprovalRef === permit.operatorApprovalRef
+      || !integer(grant.attempts, ADDITIONAL_ALLOWANCE_LIMITS.attempts)
+      || !integer(grant.reservedMicros, ADDITIONAL_ALLOWANCE_LIMITS.reservedMicros)
+      || typeof grant.journalSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(grant.journalSha256)) {
+      throw new AIWindowError('invalid_permit');
+    }
+    return Object.freeze({ ...permit, additionalAllowance: Object.freeze({ ...grant }) });
+  }
   return Object.freeze({ ...permit });
 }
 
@@ -484,9 +507,10 @@ export function createAIWindow(options: AIWindowOptions): AIWindow {
 }
 
 interface BetaHistory { attempts: number; units: number; micros: number; lastAt: number;
-  recentAttempts: number[]; terminal: AIWindowReason | null }
+  recentAttempts: number[]; terminal: AIWindowReason | null;
+  allowance?: { maxAttempts: number; maxReservedMicros: number } }
 
-function betaHistory(bytes: string, permit: PublicBetaPermit): BetaHistory {
+function betaHistory(bytes: string, permit: PublicBetaPermit) {
   if (!bytes.endsWith('\n') || Buffer.byteLength(bytes) > 262_144) throw new AIWindowError('state_unavailable');
   const lines = bytes.slice(0, -1).split('\n');
   if (lines.length < 1 || lines.length > 512 || !isDeepStrictEqual(JSON.parse(lines[0]), publicBetaJournalHeader(permit))) {
@@ -494,16 +518,38 @@ function betaHistory(bytes: string, permit: PublicBetaPermit): BetaHistory {
   }
   const history: BetaHistory = { attempts: 0, units: 0, micros: 0, lastAt: utc(permit.startsAt),
     recentAttempts: [], terminal: null };
+  // The original header stays unchanged. The operator pins exactly one stopped
+  // prefix. Derive lifetime limits there, never from the latest restart totals.
+  const grant = permit.additionalAllowance;
+  const activate = (prefix: string) => {
+    if (!grant || history.allowance || (history.terminal && history.terminal !== 'budget_exhausted')
+      || createHash('sha256').update(prefix).digest('hex') !== grant.journalSha256) {
+      throw new AIWindowError('invalid_permit');
+    }
+    const last = JSON.parse(prefix.trimEnd().split('\n').at(-1)!);
+    if (last.event !== 'closed' || !['shutdown', 'budget_exhausted'].includes(last.reason)) {
+      throw new AIWindowError('state_unavailable');
+    }
+    history.allowance = { maxAttempts: history.attempts + grant.attempts,
+      maxReservedMicros: history.micros + grant.reservedMicros };
+    history.terminal = null;
+  };
   let outcomeRecorded = false;
   const exact = (row: Record<string, unknown>, keys: string[]) =>
     Object.keys(row).sort().join(',') === keys.sort().join(',');
-  for (const line of lines.slice(1)) {
-    const row = JSON.parse(line) as Record<string, unknown>;
+  for (let i = 1; i < lines.length; i++) {
+    const row = JSON.parse(lines[i]) as Record<string, unknown>;
     if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isSafeInteger(row.at)
-      || (row.at as number) < history.lastAt || (history.terminal !== null && row.event !== 'diagnostic')) {
-      throw new AIWindowError('state_unavailable');
-    }
+      || (row.at as number) < history.lastAt) throw new AIWindowError('state_unavailable');
     history.lastAt = row.at as number;
+    if (row.event === 'allowance_activated') {
+      if (!grant || !isDeepStrictEqual(row, { event: 'allowance_activated', at: row.at, grant })) {
+        throw new AIWindowError('invalid_permit');
+      }
+      activate(lines.slice(0, i).join('\n') + '\n');
+      continue;
+    }
+    if (history.terminal !== null && row.event !== 'diagnostic') throw new AIWindowError('state_unavailable');
     if (row.event === 'opened' && exact(row, ['event', 'at', 'imageDigest'])
       && typeof row.imageDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(row.imageDigest)) continue;
     if (row.event === 'attempt' && exact(row, ['event', 'attempt', 'at', 'reservedUnits', 'reservedMicros',
@@ -515,8 +561,9 @@ function betaHistory(bytes: string, permit: PublicBetaPermit): BetaHistory {
       && row.totalReservedUnits === history.units + row.reservedUnits
       && row.totalReservedMicros === history.micros + row.reservedMicros) {
       history.attempts++; history.units = row.totalReservedUnits as number; history.micros = row.totalReservedMicros as number;
-      if (history.attempts > permit.maxAttempts || history.units > permit.maxReservedUnits
-        || history.micros > permit.maxReservedMicros) throw new AIWindowError('state_unavailable');
+      const caps = history.allowance ?? permit;
+      if (history.attempts > caps.maxAttempts || history.units > permit.maxReservedUnits
+        || history.micros > caps.maxReservedMicros) throw new AIWindowError('state_unavailable');
       history.recentAttempts.push(history.lastAt); outcomeRecorded = false; continue;
     }
     if (row.event === 'outcome' && exact(row, ['event', 'attempt', 'at', 'outcome']) && history.attempts > 0
@@ -539,7 +586,9 @@ function betaHistory(bytes: string, permit: PublicBetaPermit): BetaHistory {
     }
     throw new AIWindowError('state_unavailable');
   }
-  return history;
+  const pendingGrant = grant && !history.allowance ? grant : undefined;
+  if (pendingGrant) activate(bytes);
+  return { ...history, pendingGrant, lines: lines.length };
 }
 
 /** Resume one explicitly provisioned release; never creates a journal, authorization or allowance. */
@@ -590,16 +639,25 @@ export function createPublicBeta(options: AIWindowOptions, expectedImageDigest: 
     const history = betaHistory(readFileSync(fd, 'utf8'), permit);
     if (now < history.lastAt) throw new AIWindowError('clock_rollback');
     if (history.terminal) throw new AIWindowError(history.terminal);
-    if (history.attempts >= permit.maxAttempts || history.units >= permit.maxReservedUnits
-      || history.micros >= permit.maxReservedMicros) throw new AIWindowError('budget_exhausted');
-    const opening = Buffer.from(JSON.stringify({ event: 'opened', at: now, imageDigest: permit.imageDigest }) + '\n');
+    const effective = { ...permit, ...history.allowance };
+    if (history.attempts >= effective.maxAttempts || history.units >= effective.maxReservedUnits
+      || history.micros >= effective.maxReservedMicros) throw new AIWindowError('budget_exhausted');
+    const activation = history.pendingGrant
+      ? JSON.stringify({ event: 'allowance_activated', at: now, grant: history.pendingGrant }) + '\n' : '';
+    const opening = Buffer.from(activation + JSON.stringify({ event: 'opened', at: now, imageDigest: permit.imageDigest }) + '\n');
+    if (history.allowance) {
+      // Keep replay possible after shutdown, including receipts, diagnostics and failures.
+      const left = effective.maxAttempts - history.attempts;
+      if (history.lines + (activation ? 3 : 2) + 4 * left > 512
+        || journalStat.size + opening.length + 128 + 1024 * left > 262_144) throw new AIWindowError('state_unavailable');
+    }
     let written = 0;
     while (written < opening.length) {
       const count = writeSync(fd, opening, written, opening.length - written);
       if (count <= 0) throw new AIWindowError('journal_failed'); written += count;
     }
     (options.syncFile ?? fsyncSync)(fd);
-    const beta = new DurableAIWindow(permit, fd, options, now, monotonic, { ...history,
+    const beta = new DurableAIWindow(effective, fd, options, now, monotonic, { ...history,
       releaseOwner: () => {
         const current = lstatSync(ownerPath);
         if (!current.isFile() || current.dev !== ownerIdentity.dev || current.ino !== ownerIdentity.ino
