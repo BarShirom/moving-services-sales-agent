@@ -175,7 +175,7 @@ class StaticTests(unittest.TestCase):
         self.check(self.new)
 
     def test_unsafe_and_duplicate_archive_paths(self):
-        for name in ("../away.js", "assets/Main-new.js", "assets/aux.js", "config.json"):
+        for name in ("../away.js", "assets/Main-new.js", "assets/aux.js", "assets/CoM1.min.js", "config.json"):
             data = self.new | {name: b"extra"}
             self.pack(data)
             with self.subTest(name=name), self.assertRaises(ValueError):

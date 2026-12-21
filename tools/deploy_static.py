@@ -1,6 +1,7 @@
 """Offline static release operations for a single writer and a fixed Caddy bind mount."""
 
 import hashlib
+import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -24,8 +25,10 @@ def _require(ok, reason):
 def _names(names):
     _require(len({n.casefold() for n in names}) == len(names), "Static name collision")
     for name in names:
+        # Apply Windows device-name rules on Linux too. Python 3.11 and 3.12 need pathlib.
+        reserved = ntpath.isreserved(name) if hasattr(ntpath, "isreserved") else PureWindowsPath(name).is_reserved()
         _require((name in MUTABLE or re.fullmatch(r"assets/[\w-][\w.-]*\.(?:js|css)", name))
-                 and not PureWindowsPath(name).is_reserved(), "Unsafe static name")
+                 and not reserved, "Unsafe static name")
 
 
 def _inventory(assets):
