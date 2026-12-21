@@ -56,6 +56,9 @@ jobs:
           python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else "Python 3.11+ required")'
           python3 -B -m unittest discover -s tools -p "test_release*.py" -v
 
+      - name: Test deployment controller with synthetic fixtures
+        run: python3 -B -m unittest discover -s tools -p "test_deploy*.py" -v
+
       - name: Build server and client
         run: npm run build
 

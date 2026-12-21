@@ -88,14 +88,20 @@ def frontend(target, backend, out):
         return {"assets": assets, "frontendSHA256": sha((out / "frontend.tar").read_bytes())}
 
 
-def snapshot(target, inputs):
+def snapshot_pins(target):
     folder = "server/glibc-repo/x86_64/"
     dockerfile = git("show", target + ":server/Dockerfile").decode()
     pins = re.findall(r"^([0-9a-f]{64})  (APKINDEX\.tar\.gz|[\w.-]+\.apk)\r?$", dockerfile, re.M)
     expected = {folder + name: digest for digest, name in pins}
+    if len(pins) != 5 or len(expected) != 5 or folder + "APKINDEX.tar.gz" not in expected:
+        raise ValueError("expected the five authenticated external Dockerfile pins")
+    return expected
+
+
+def snapshot(target, inputs):
+    expected = snapshot_pins(target)
     listed = json.loads((inputs / "build-inputs.json").read_bytes(), object_pairs_hook=unique)["sources"]
-    if (len(pins) != 5 or len(expected) != 5 or folder + "APKINDEX.tar.gz" not in expected
-            or expected != listed):
+    if expected != listed:
         raise ValueError("expected the five authenticated external Dockerfile pins")
     for name, digest in expected.items():
         file = inputs / name

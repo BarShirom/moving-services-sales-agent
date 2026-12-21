@@ -149,6 +149,8 @@ def impact(path, reached, calls):
             ".github/workflows/ci.yml", ".github/workflows/ci.yaml", ".gitignore", "server/tsconfig.test.json",
             "tools/release.py", "tools/release_prepare.py", "tools/release_evidence.py",
             "tools/release_assets.py", "tools/test_release_assets.py",
+            "tools/deploy.py", "tools/deploy_inputs.py", "tools/deploy_sim.py", "tools/deploy_static.py",
+            "tools/test_deploy.py", "tools/test_deploy_static.py", "tools/test_deploy_caddy.py",
             "tools/check-rebind.mjs", "tools/test_release_plan.py", "tools/test_release_prepare.py"):
         return 0
     if path.startswith("server/src/"):

@@ -1,6 +1,7 @@
 # Runtime controls and Docker preparation history
 
-For the next change, start with the [local release planner](RELEASE_PREPARATION.md).
+Start with the [local release planner](RELEASE_PREPARATION.md), then
+[simulate, verify and recover a deployment](CONTROLLED_DEPLOYMENT.md).
 
 ## Current runtime boundaries
 
