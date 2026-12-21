@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from release import blobs, git, rev, unique
-from release_evidence import validate_build
+from release_evidence import frontend_inventory, validate_build
 
 
 def sha(data):
@@ -83,10 +83,8 @@ def frontend(target, backend, out):
                 item.size, item.mode, item.mtime = len(data), 0o644, epoch
                 tar.addfile(item, io.BytesIO(data))
                 assets[name] = sha(data)
-        html = (dist / "index.html").read_bytes()
-        if not any(p.endswith(".js") for p in assets) or any(
-                ("/" + p).encode() not in html for p in assets if p.startswith("assets/")):
-            raise ValueError("check static entry point and asset references")
+        if frontend_inventory(out / "frontend.tar") != assets:
+            raise ValueError("Packaged assets differ from the frontend build")
         return {"assets": assets, "frontendSHA256": sha((out / "frontend.tar").read_bytes())}
 
 

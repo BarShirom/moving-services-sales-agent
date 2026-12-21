@@ -7,6 +7,8 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from release_assets import validate_index
+
 
 AUDITS = ("npm-audit.json", "npm-audit-production.json")
 HASHED = {"candidate-oci.tar", "frontend.tar", "context.tar", "spdx.json", "provenance.json",
@@ -19,16 +21,29 @@ def _require(ok, reason):
         raise ValueError(reason)
 
 
-def _archive_files(path):
+def _archive_files(path, *, frontend=False):
     files = {}
+    index = None
     with tarfile.open(path, "r:") as tar:
         for member in tar:
             name = member.name
             _require(member.isfile() and name not in files and not re.search(r"[:\\\x00-\x1f]", name)
                      and not {"", ".", ".."}.intersection(name.split("/")), "Unsafe archive member")
+            if frontend:
+                _require(0 < member.size <= 2_097_152, "Invalid static asset size")
             with tar.extractfile(member) as stream:
-                files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+                if frontend and name == "index.html":
+                    index = stream.read()
+                    files[name] = hashlib.sha256(index).hexdigest()
+                else:
+                    files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if frontend:
+        validate_index(index, files)
     return files
+
+
+def frontend_inventory(path):
+    return _archive_files(path, frontend=True)
 
 
 def validate_build(build: Path, commit: str, tree: str, snapshot: dict[str, str]) -> dict:
@@ -67,9 +82,8 @@ def validate_build(build: Path, commit: str, tree: str, snapshot: dict[str, str]
                  and {k for k in files if k.startswith("server/glibc-repo/")} == set(snapshot)
                  and snapshot.items() <= files.items() and len(files) == ctx["tracked"] + 5,
                  "Build inputs mismatch")
-        summary, assets = read("test-summary.json"), _archive_files(build / "frontend.tar")
-        _require(assets == m["static"] == summary["assets"] and "index.html" in assets
-                 and any(name.endswith(".js") for name in assets), "Static assets mismatch")
+        summary, assets = read("test-summary.json"), frontend_inventory(build / "frontend.tar")
+        _require(assets == m["static"] == summary["assets"], "Static assets mismatch")
         tests, conv, price = m["tests"], m["conversation"], m["pricing"]
         _require(all(m[k] == summary[k] for k in ("tests", "conversation", "pricing", "npm"))
                  and summary["verification"] == ident["verification"] and summary["fixtureExit"] == 0

@@ -148,6 +148,7 @@ def impact(path, reached, calls):
     if path.startswith(("server/src/evals/", "server/tests/", "client/tests/", "data/evals/", "docs/")) or path in (
             ".github/workflows/ci.yml", ".github/workflows/ci.yaml", ".gitignore", "server/tsconfig.test.json",
             "tools/release.py", "tools/release_prepare.py", "tools/release_evidence.py",
+            "tools/release_assets.py", "tools/test_release_assets.py",
             "tools/check-rebind.mjs", "tools/test_release_plan.py", "tools/test_release_prepare.py"):
         return 0
     if path.startswith("server/src/"):
