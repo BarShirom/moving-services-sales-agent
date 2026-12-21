@@ -71,7 +71,7 @@ def archive_bytes(archive: Path, assets: dict[str, str]) -> dict[str, bytes]:
     return data
 
 
-def _disk(root, previous, candidate, *, backup=False):
+def _disk(root, previous, candidate, *, backup=False, restoring=False):
     """Read managed files only. Older immutable assets may remain for open tabs."""
     _inventory(previous)
     _inventory(candidate)
@@ -84,7 +84,10 @@ def _disk(root, previous, candidate, *, backup=False):
         _require(present == previous.keys(), "Unexpected backup inventory")
     for path in paths:
         _safe(path)
-    data = {name: _read(root / name) for name in present if name in MUTABLE or name in previous or name in candidate}
+    # Rollback leaves candidate-only chunks untouched. Validate their paths above,
+    # but only require bytes needed by the previous release and mutable-file guards.
+    data = {name: _read(root / name) for name in present
+            if name in MUTABLE or name in previous or (not restoring and name in candidate)}
     for name, expected in (previous | candidate).items():
         if name not in MUTABLE:
             _require(previous.get(name, expected) == expected
@@ -162,7 +165,7 @@ def restore(root: Path, backup: Path, previous: dict, *, candidate: dict) -> Non
     _require(not backup.resolve().is_relative_to(root.resolve()), "Unsafe backup")
     desired = _disk(backup, previous, previous, backup=True)
     _verify(desired, previous)
-    before = _disk(root, previous, candidate)
+    before = _disk(root, previous, candidate, restoring=True)
     for name in MUTABLE:
         current = _digest(before[name]) if name in before else None
         _require(current in (previous.get(name), candidate.get(name)), "Unexpected mutable content")

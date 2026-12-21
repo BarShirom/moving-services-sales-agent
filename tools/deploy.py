@@ -78,13 +78,18 @@ def check_site(host, expected, closed, mount=None, instance=None):
 def account(host, image, owner, *, previous=None, event=None, anchor=None):
     """Compare opaque commitments. Only the host may see accounting data."""
     proof = host.account(anchor)
-    require(proof["owners"] == ([owner] if owner else []) and proof["image"] == image
+    images = image if isinstance(image, tuple) else (image,)
+    require(proof["owners"] == ([owner] if owner else []) and proof["image"] in images
             and proof["valid"] is True and (anchor or proof["idle"] is True),
             "accounting ownership, binding or quiescence failed")
     require(all(re.fullmatch("[a-f0-9]{64}", proof[k]) for k in ("history", "policy", "totals")),
             "incomplete accounting proof")
+    if event:
+        reason = "shutdown" if event == "closed" else None
+        require(proof["event"] == event and proof.get("reason") == reason,
+                "unexpected accounting event or closure reason")
     if previous:
-        require(proof["prefix"] == previous["history"] and proof["event"] == event
+        require(proof["prefix"] == previous["history"]
                 and proof["history"] != previous["history"] and proof["policy"] == previous["policy"]
                 and proof["totals"] == previous["totals"], "accounting continuity failed")
     if anchor:
@@ -116,6 +121,35 @@ class Deployment:
         if not self.ui_only:
             account(self.host, self.new["backend"]["ociIndex"], r["active"], anchor=r["anchor"])
 
+    def check_recovery_target(self, current):
+        """Reconcile an interrupted cutover under the destination lease, before any write."""
+        r = self.record
+        old, new = self.old["backend"], self.new["backend"]
+        backend, instance = current["backend"], current["instance"]
+        stale = "stale backend recovery"
+        require(current["mount"] == r["mount"] and current["frontend"] in (
+                self.old["frontend"]["source"], self.new["frontend"]["source"])
+                and backend in (old, new), stale)
+        if "active" in r:
+            require(instance and backend == new and instance == r["active"], stale)
+        elif instance is None:
+            # Stop can complete before STOPPED is persisted, or after a rebind.
+            require(current["maintenance"] is True and current["healthy"] is False and backend == old, stale)
+            bindings = (old["ociIndex"], new["ociIndex"]) if "stopped" in r else old["ociIndex"]
+            proof = account(self.host, bindings, None, event="closed")
+            require("stopped" not in r or proof["history"] == r["stopped"], stale)
+        elif backend == old:
+            require(instance and instance == r["original"] and "stopped" not in r
+                    and current["frontend"] == self.old["frontend"]["source"], stale)
+        else:
+            # Start succeeded but the controller never recorded the new instance.
+            # Only a receipt captured at launch can associate it with this operation.
+            require(instance and instance != r["original"] and r.get("stopped"), stale)
+            expected = dict(operation=r["id"], instance=instance, image=new["ociIndex"], stopped=r["stopped"])
+            require(current.get("startReceipt") == expected, stale)
+            opened = account(self.host, new["ociIndex"], instance, event="opened")
+            require(opened["prefix"] == r["stopped"], stale)
+
     def recover(self, *, in_session=False):
         host, r = self.host, self.record
         if r["phase"] in ("STAGING", "ABORTED"):
@@ -125,14 +159,15 @@ class Deployment:
             self.verify()
             return
         # A timed-out switch or reopen might already have happened.
-        if not in_session and not self.ui_only:
+        if not self.ui_only:
             current = host.inspect()
-            require(current["mount"] == r["mount"] and current["frontend"] in (
-                    self.old["frontend"]["source"], self.new["frontend"]["source"])
-                    and current["backend"] in (self.old["backend"], self.new["backend"])
-                    and ("active" not in r or (current["backend"] == self.new["backend"]
-                                               and current["instance"] == r["active"])),
-                    "stale backend recovery")
+            # After attempting to reopen, explicitly drain again under the same lease.
+            needs_close = current["maintenance"] is not True or (in_session and "active" in r)
+            if not in_session or needs_close:
+                self.check_recovery_target(current)
+            if not needs_close:
+                self.mark("MAINTENANCE")
+                return
         try:
             if self.ui_only:
                 current = host.inspect()
@@ -180,7 +215,7 @@ class Deployment:
             target = self.new["backend"]["ociIndex"]
             live = account(host, prior, old)
             host.stop()
-            stopped = account(host, prior, None, previous=live, event="shutdown")
+            stopped = account(host, prior, None, previous=live, event="closed")
             self.mark("STOPPED", stopped=stopped["history"])
             require(account(host, prior, None) == stopped, "stopped state changed")
             host.rebind(target, stopped["history"])
@@ -203,7 +238,7 @@ def session(args, operation, code, state):
     intent = operation["intent"]
     if code is None:
         from deploy_sim import Simulation
-        return nullcontext(Simulation(state, intent, args.previous_frontend))
+        return nullcontext(Simulation(state, intent, args.previous_frontend if args.action == "simulate" else None))
     # Only execute the exact operator-supplied bytes bound to the approved plan.
     namespace = {"__name__": "operator_adapter", "__file__": str(args.operator)}
     exec(compile(code, str(args.operator), "exec"), namespace)
@@ -285,8 +320,13 @@ def controller(args):
                 deployment.verify()
             else:
                 deployment.recover()
-        return dict(id=operation["id"], mode="operator" if operator else "simulation",
-                    classification=operation["intent"]["route"], phase=operation["phase"])
+        result = dict(id=operation["id"], mode="operator" if operator else "simulation",
+                      classification=operation["intent"]["route"], phase=operation["phase"])
+        if args.action == "verify":
+            result["verification"] = "PASSED"
+            if operation["phase"] == "OPENING":
+                result["guidance"] = "Serving the verified candidate. Record the result separately. Do not replay or recover."
+        return result
 
 
 def main():

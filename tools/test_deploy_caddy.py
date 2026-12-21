@@ -105,6 +105,20 @@ class StaticCaddyTest(unittest.TestCase):
         self.assertEqual(fetch(new_name)[2], new[new_name])
         print(f"Local Caddy switch {switched * 1000:.1f} ms, restore {restored * 1000:.1f} ms (file operations)")
 
+        # A second cutover fails verification after its candidate-only chunk changes.
+        recovery = tmp / "second-backup"
+        stage(root, archive, candidate, previous, recovery)
+        switch(root, archive, candidate, previous=previous)
+        verify_served(candidate, fetch)
+        corrupt = b"// corrupt candidate chunk\n"
+        (root / new_name).write_bytes(corrupt)
+        with self.assertRaisesRegex(ValueError, "Served content differs"):
+            verify_served(candidate, fetch)
+        restore(root, recovery, previous, candidate=candidate)
+        verify_served(previous, fetch)
+        self.assertEqual((root / new_name).read_bytes(), corrupt)
+        self.assertEqual(fetch(new_name)[2], corrupt)
+
 
 if __name__ == "__main__":
     unittest.main()

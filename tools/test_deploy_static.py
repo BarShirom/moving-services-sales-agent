@@ -69,6 +69,37 @@ class StaticTests(unittest.TestCase):
         self.check(self.old | {"assets/main-new.js": b"new"})
         self.assertTrue(os.path.samestat(identity, self.root.stat()))
 
+    def test_restore_leaves_corrupt_candidate_only_asset_in_place(self):
+        self.stage()
+        self.switch()
+        path = self.root / "assets/main-new.js"
+        path.write_bytes(b"corrupt")
+        identity = path.stat()
+        self.restore()
+        self.restore()
+        self.check(self.old | {"assets/main-new.js": b"corrupt"})
+        self.assertTrue(os.path.samestat(identity, path.stat()))
+
+    def test_restore_rejects_corrupt_previous_or_shared_assets(self):
+        self.stage()
+        self.switch()
+        for name in ("assets/main-old.js", "assets/common.css"):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.write_bytes(b"corrupt")
+                with self.assertRaisesRegex(ValueError, "Immutable asset collision"):
+                    self.restore()
+                self.check({"index.html": self.new["index.html"], name: b"corrupt"})
+                path.write_bytes(self.old[name])
+
+    def test_restore_still_rejects_unsafe_candidate_only_file(self):
+        self.stage()
+        self.switch()
+        os.link(self.root / "assets/main-new.js", self.root.parent / "alias")
+        with self.assertRaisesRegex(ValueError, "Unsafe static file"):
+            self.restore()
+        self.check(self.new)
+
     def test_failure_between_favicon_and_index_can_restore(self):
         self.stage()
         replace = os.replace
@@ -115,6 +146,9 @@ class StaticTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.switch()
         self.pack(self.new)
+        (self.root / "assets/main-new.js").write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "Immutable asset collision"):
+            self.switch()
         (self.root / "assets/main-new.js").unlink()
         with self.assertRaises(ValueError):
             self.switch()

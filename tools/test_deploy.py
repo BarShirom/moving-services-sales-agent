@@ -1,6 +1,7 @@
 """Temporary Git histories, synthetic receipts and a disposable host. No external services."""
 import io
 import json
+import subprocess
 import tarfile
 import unittest
 from contextlib import chdir
@@ -13,6 +14,8 @@ import release_prepare
 import test_release_plan as git_fixture
 from deploy_sim import Simulation
 from test_deploy_static import files, hashes
+
+PROJECT = Path(__file__).resolve().parents[1]
 
 
 def archive(path, data):
@@ -58,7 +61,7 @@ class ControllerTests(unittest.TestCase):
             build = out / "build"
             build.mkdir()
             (out / "rebind.log").write_text("Synthetic image rebind passed.\n")
-            result = dict(archive(build / "frontend.tar", data), image="sha256:" + "1" * 64,
+            result = dict(archive(build / "frontend.tar", data), image="sha256:" + "b" * 64,
                           manifest="sha256:" + "2" * 64, config="sha256:" + "3" * 64,
                           reviewRequired=False, trivyUpdateDue=False)
             for name in ("snapshot_pins", "check_context"):
@@ -141,6 +144,22 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.call("verify")["phase"], "RESTORED")
         self.assertEqual((self.state / "site/index.html").read_bytes(), files("old")["index.html"])
 
+    def test_corrupt_candidate_chunk_restores_and_verifies_previous_ui(self):
+        self.prepare("FRONTEND_ONLY")
+        switch = Simulation.switch
+        chunk = self.state / "site/assets/main-new.js"
+
+        def corrupt(host):
+            switch(host)
+            chunk.write_bytes(b"broken")
+
+        with patch.object(Simulation, "switch", corrupt), self.assertRaisesRegex(ValueError, "Served content"):
+            self.call()
+        self.assertEqual(self.call("verify")["phase"], "RESTORED")
+        self.assertEqual(chunk.read_bytes(), b"broken")
+        for name, body in files("old").items():
+            self.assertEqual((self.state / "site" / name).read_bytes(), body)
+
     def test_backend_and_full_stack(self):
         for route in ("BACKEND", "FULL_STACK"):
             with self.subTest(route=route):
@@ -152,8 +171,10 @@ class ControllerTests(unittest.TestCase):
                 d = self.read()
                 self.assertFalse(d["maintenance"])
                 self.assertEqual(d["owners"], ["new"])
-                self.assertEqual(d["binding"], "sha256:" + "1" * 64)
-                self.assertEqual([e[0] for e in d["events"]], ["activated", "opened", "reserved", "shutdown", "opened"])
+                self.assertEqual(d["binding"], "sha256:" + "b" * 64)
+                self.assertEqual([e["event"] for e in d["events"]],
+                                 ["allowance_activated", "opened", "attempt", "closed", "opened"])
+                self.assertEqual(d["events"][-2]["reason"], "shutdown")
                 self.assertEqual(d["policy"]["expiry"], "2031-01-03")
                 self.assertEqual(d["policy"]["grant"], [50, 1000000, deploy.digest("original prefix")])
                 self.assertEqual(d["totals"], dict(attempts=26, units=53000, micros=530000))
@@ -232,6 +253,129 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(stopped, self.read())
         self.assertEqual(stopped["owners"], [])
 
+    def interrupt_after(self, method):
+        original = getattr(Simulation, method)
+
+        def interrupt(host):
+            original(host)
+            raise SystemExit
+
+        with patch.object(Simulation, method, interrupt), self.assertRaises(SystemExit):
+            self.call()
+
+    def assert_stale(self, replacement):
+        record = self.read("operation")
+        deploy.save(self.state / "synthetic.json", replacement)
+        with patch.object(Simulation, "close_traffic") as close, self.assertRaisesRegex(ValueError, "stale backend"):
+            self.call("recover")
+        close.assert_not_called()
+        self.assertEqual(self.read(), replacement)
+        self.assertEqual(self.read("operation"), record)
+
+    def test_switching_requires_original_instance_before_closing_traffic(self):
+        self.prepare("BACKEND")
+        with patch.object(Simulation, "close_traffic", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.call()
+        self.assertEqual(self.read("operation")["phase"], "SWITCHING")
+        old = self.read()
+        self.assert_stale(old | dict(instance="other", owners=["other"]))
+        deploy.save(self.state / "synthetic.json", old)
+        self.assertEqual(self.call("recover")["phase"], "MAINTENANCE")
+        self.assertTrue(self.read()["maintenance"])
+
+    def test_interruption_after_graceful_stop_before_record(self):
+        self.prepare("BACKEND")
+        self.interrupt_after("stop")
+        self.assertEqual(self.read("operation")["phase"], "SWITCHING")
+        with patch.object(Simulation, "close_traffic") as close:
+            self.assertEqual(self.call("recover")["phase"], "MAINTENANCE")
+            close.assert_not_called()
+
+    def test_unrecorded_candidate_needs_independent_launch_receipt(self):
+        self.prepare("BACKEND")
+        self.interrupt_after("start")
+        self.assertEqual(self.read("operation")["phase"], "STOPPED")
+        new = self.read()
+        self.assert_stale(new | dict(instance="other", owners=["other"]))
+        self.assert_stale(new | dict(startReceipt=None))
+        for key in ("operation", "instance", "image", "stopped"):
+            with self.subTest(key=key):
+                self.assert_stale(new | dict(startReceipt=new["startReceipt"] | {key: "other"}))
+        deploy.save(self.state / "synthetic.json", new)
+        self.assertEqual(self.call("recover")["phase"], "MAINTENANCE")
+        self.assertEqual(self.read(), new)
+
+    def test_lost_reopen_response_verifies_without_replaying_mutations(self):
+        self.prepare("BACKEND")
+        self.interrupt_after("open_traffic")
+        self.assertFalse(self.read()["maintenance"])
+        saved = {p: p.read_bytes() for p in self.state.glob("*.json")}
+        for method in ("close_traffic", "stop", "rebind", "start", "open_traffic", "persist"):
+            self.enterContext(patch.object(Simulation, method, side_effect=AssertionError(method)))
+        for _ in range(2):
+            result = self.call("verify")
+            self.assertEqual((result["phase"], result["verification"]), ("OPENING", "PASSED"))
+            self.assertIn("Do not replay", result["guidance"])
+        self.assertEqual(saved, {p: p.read_bytes() for p in self.state.glob("*.json")})
+
+    @unittest.skipUnless((PROJECT / "server/dist/safety/aiWindow.js").is_file(), "build server for journal test")
+    def test_real_synthetic_journal_receipts_across_rebind(self):
+        receipts = json.loads(subprocess.check_output(
+            ["node", "tools/check-rebind.mjs", "server/dist", "--receipts"], cwd=PROJECT))
+        self.assertIs(receipts["ownerReleased"], True)
+        self.prepare("BACKEND")
+        persist = Simulation.persist
+
+        def use_journal_rows(host):
+            event = host.data["events"][-1]["event"]
+            if event in receipts:
+                host.data["events"][-1] = receipts[event]
+            persist(host)
+
+        with patch.object(Simulation, "persist", use_journal_rows):
+            self.assertEqual(self.call()["phase"], "VERIFIED")
+        self.assertEqual(self.read()["events"][-2:], [receipts["closed"], receipts["opened"]])
+        self.assertEqual(self.read()["binding"], receipts["opened"]["imageDigest"])
+
+    def test_wrong_opening_image_blocks_traffic_and_unrecorded_recovery(self):
+        self.prepare("BACKEND")
+        start = Simulation.start
+
+        def wrong_image(host):
+            start(host)
+            host.data["events"][-1]["imageDigest"] = "sha256:" + "0" * 64
+            host.persist()
+
+        with (patch.object(Simulation, "start", wrong_image), patch.object(Simulation, "open_traffic") as reopen,
+              self.assertRaisesRegex(ValueError, "binding")):
+            self.call()
+        reopen.assert_not_called()
+        self.assertTrue(self.read()["maintenance"])
+        with patch.object(Simulation, "close_traffic") as close, self.assertRaisesRegex(ValueError, "binding"):
+            self.call("recover")
+        close.assert_not_called()
+
+    def test_only_graceful_close_allows_rebind(self):
+        self.prepare("BACKEND")
+        stop = Simulation.stop
+
+        def wrong_close(host):
+            stop(host)
+            host.data["events"][-1] = row
+            host.persist()
+
+        for row in [dict(event="shutdown"), dict(event="closed"),
+                    *(dict(event="closed", reason=r) for r in
+                      ("expired", "operator_stop", "budget_exhausted", "journal_failed", "unexpected"))]:
+            self.args.state = self.state = self.root / (row.get("reason") or row["event"])
+            with (self.subTest(receipt=row), patch.object(Simulation, "stop", wrong_close),
+                  patch.object(Simulation, "rebind") as bind, patch.object(Simulation, "start") as start):
+                with self.assertRaisesRegex(ValueError, "closure reason"):
+                    self.call()
+                bind.assert_not_called()
+                start.assert_not_called()
+                self.assertTrue(self.read()["maintenance"])
+
     def test_verify_detects_reset_and_stale_recovery_cannot_close_another_release(self):
         self.prepare("BACKEND")
         self.call()
@@ -253,6 +397,7 @@ class ControllerTests(unittest.TestCase):
         def still_owned(host):
             stop(host)
             host.data["owners"] = ["old"]
+            host.persist()
 
         with (patch.object(Simulation, "stop", still_owned), patch.object(Simulation, "rebind") as bind,
               self.assertRaisesRegex(ValueError, "ownership")):
@@ -260,6 +405,24 @@ class ControllerTests(unittest.TestCase):
         bind.assert_not_called()
         self.assertEqual(self.read()["owners"], ["old"])
         self.assertTrue(self.read()["maintenance"])
+        with patch.object(Simulation, "close_traffic") as close, self.assertRaisesRegex(ValueError, "ownership"):
+            self.call("recover")
+        close.assert_not_called()
+
+    def test_reopen_timeout_after_success_drains_same_instance(self):
+        self.prepare("BACKEND")
+        reopen = Simulation.open_traffic
+
+        def lose_response(host):
+            reopen(host)
+            raise TimeoutError("lost acknowledgement")
+
+        with patch.object(Simulation, "open_traffic", lose_response), self.assertRaisesRegex(TimeoutError, "lost"):
+            self.call()
+        self.assertEqual(self.read("operation")["phase"], "MAINTENANCE")
+        self.assertTrue(self.read()["maintenance"])
+        self.assertEqual(self.read()["owners"], ["new"])
+        self.assertEqual(sum(e["event"] == "closed" for e in self.read()["events"]), 1)
 
     def test_failed_reopen_and_unconfirmed_maintenance(self):
         self.prepare("BACKEND")
