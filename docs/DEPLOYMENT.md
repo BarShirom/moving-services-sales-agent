@@ -1,5 +1,7 @@
 # Runtime controls and Docker preparation history
 
+For the next change, start with the [local release planner](RELEASE_PREPARATION.md).
+
 ## Current runtime boundaries
 
 The public portfolio demo is deployed on AWS Lightsail using Docker Compose,
