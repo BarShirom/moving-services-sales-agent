@@ -11,8 +11,9 @@ import { JSDOM } from 'jsdom';
 import { OwnerView } from '../src/OwnerView';
 import { sampleOwnerState, ownerSnapshot, applyOwnerAction } from '../../server/src/demo/ownerWorkflow';
 import { act } from 'react';
-import type { OwnerSnapshot } from '../src/api';
-import { CustomerQuoteOverview } from '../src/QuoteOverview';
+import { ownerAction, type OwnerSnapshot } from '../src/api';
+import { OwnerPricingCard } from '../src/OwnerPricingCard';
+import { CustomerQuoteOverview, CustomerScope } from '../src/QuoteOverview';
 
 function snapshot(): DemoSnapshot {
   const lead = createLead();
@@ -43,7 +44,7 @@ test('customer quote summary shows approved scope with real zero/false and meani
   customer.quote!.scope.dropoff.elevator = null;
   const before = structuredClone(customer);
   const html = renderToStaticMarkup(<CustomerQuoteOverview state={customer} disabled={false} accepting={false} onAccept={() => { throw new Error('Render cannot accept'); }} />);
-  const document = new JSDOM(html).window.document;
+  const document = new JSDOM(html + renderToStaticMarkup(<CustomerScope quote={customer.quote!} accepted={false} />)).window.document;
   assert.match(document.body.textContent!, /קומה: 0, מעלית: לא/);
   assert.match(document.body.textContent!, /קומה: טרם צוינה, מעלית: טרם צוין/);
   assert.doesNotMatch(document.body.textContent!, /\u2014/u);
@@ -200,11 +201,15 @@ test('items with missing or pending backend requirements never receive a success
 test('owner summary separates approved final price from engine recommendation and keeps conditions visible', () => {
   let state = sampleOwnerState();
   let owner = ownerSnapshot(state);
-  const render = (value: OwnerSnapshot) => new JSDOM(renderToStaticMarkup(<OwnerView owner={value} onChange={() => {}} onBusy={() => {}} onReset={async () => {}} />)).window.document;
+  const noop = async () => false;
+  const render = (value: OwnerSnapshot) => new JSDOM(renderToStaticMarkup(<>
+    <OwnerView owner={value} disabled={false} error="" act={noop} refresh={noop} recalculate={noop} onReset={() => {}} />
+    <OwnerPricingCard owner={value} pending={false} onRecalculate={() => {}} />
+  </>)).window.document;
   const before = structuredClone(owner);
   let document = render(owner);
-  assert.match(document.querySelector('.owner-price-summary')!.textContent!, /המלצת המנוע, לפני אישור.*900/);
-  assert.match(document.querySelector('.owner-next-action')!.textContent!, /בדקו את פרטי ההובלה והתנאים/);
+  assert.match(document.querySelector('.owner-price-summary')!.textContent!, /המלצת מחיר.*900/);
+  assert.match(document.querySelector('.owner-next-action')!.textContent!, /הפרטים מוכנים לבדיקה/);
   assert.match(document.querySelector('.review-reasons')!.textContent!, /תעריף המרחק/);
   assert.doesNotMatch(document.querySelector('.review-reasons')!.textContent!, /הפחתה בציון/);
   const score = document.querySelector<HTMLDetailsElement>('.confidence-details')!;
@@ -217,9 +222,9 @@ test('owner summary separates approved final price from engine recommendation an
     scopeConfirmed: true, reviewedPhotoItemIndices: owner.pendingPhotoItemIndices });
   owner = ownerSnapshot(state);
   document = render(owner);
-  assert.match(document.querySelector('.owner-price-summary')!.textContent!, /המחיר הסופי שאישר בעל העסק.*1,234/);
+  assert.match(document.querySelector('.owner-price-summary')!.textContent!, /מחיר שנשלח.*1,234/);
   assert.match(document.querySelector('.suggested-price')!.textContent!, /900/);
-  assert.match(document.querySelector('.owner-next-action')!.textContent!, /עברו לתצוגת הלקוח/);
+  assert.match(document.querySelector('.owner-next-action')!.textContent!, /ההצעה שלך נשלחה/);
   assert.equal(owner.customer.quote?.status, 'SENT');
   assert.equal(owner.pricingEvaluation!.suggestedAmount, 900);
 });
@@ -230,6 +235,8 @@ for (const [key, value] of Object.entries({ window: ownerDom.window, document: o
   navigator: ownerDom.window.navigator, HTMLElement: ownerDom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })) {
   Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
 }
+ownerDom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+ownerDom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
 const { createRoot } = await import('react-dom/client');
 
 test('handoff requires cancellable explicit confirmation and never implies a working human chat', async t => {
@@ -248,7 +255,13 @@ test('handoff requires cancellable explicit confirmation and never implies a wor
   const container = ownerDom.window.document.createElement('div');
   ownerDom.window.document.body.append(container);
   const root = createRoot(container);
-  const render = () => root.render(<OwnerView owner={owner} onChange={next => { owner = next; render(); }} onBusy={() => {}} onReset={async () => {}} />);
+  const noop = async () => false;
+  const render = () => root.render(<OwnerView owner={owner} disabled={false} error="" onReset={() => {}}
+    recalculate={noop} refresh={noop} act={async action => {
+      owner = await ownerAction(action);
+      render();
+      return true;
+    }} />);
   t.after(async () => { await act(async () => root.unmount()); container.remove(); });
   await act(async () => render());
   const button = (label: string) => {
@@ -256,21 +269,26 @@ test('handoff requires cancellable explicit confirmation and never implies a wor
     assert.ok(result, label);
     return result;
   };
+  button('פרטים').focus();
+  await act(async () => button('פרטים').click());
   await act(async () => button('עצור אוטומציה לטיפול ידני').click());
   assert.equal(calls.length, 0);
   assert.match(container.querySelector('.handoff-confirmation')!.textContent!, /לא ניתן לחדש.*מחוץ להדגמה.*אין כאן צ׳אט עם נציג/);
-  assert.equal(ownerDom.window.document.activeElement, button('ביטול'));
-  await act(async () => button('ביטול').dispatchEvent(new ownerDom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.ok(ownerDom.window.document.activeElement === button('ביטול'));
+  await act(async () => container.querySelector('dialog')!.dispatchEvent(new ownerDom.window.Event('cancel', { cancelable: true })));
   assert.equal(container.querySelector('.handoff-confirmation'), null);
-  assert.equal(ownerDom.window.document.activeElement, button('עצור אוטומציה לטיפול ידני'));
+  assert.ok(ownerDom.window.document.activeElement === button('פרטים'));
   assert.deepEqual(state, initial);
+  await act(async () => button('פרטים').click());
   await act(async () => button('עצור אוטומציה לטיפול ידני').click());
   await act(async () => button('ביטול').click());
   assert.equal(calls.length, 0);
+  await act(async () => button('פרטים').click());
   await act(async () => button('עצור אוטומציה לטיפול ידני').click());
   await act(async () => button('אשר עצירה והמשך ידני').click());
   assert.equal(calls.length, 1);
   assert.equal(state.customer.lead.status, 'HUMAN_HANDOFF');
+  await act(async () => button('פרטים').click());
   assert.match(container.querySelector('.owner-actions')!.textContent!, /אין כאן ממשק מענה אנושי או אפשרות לחדש/);
-  assert.equal(button('עצור אוטומציה לטיפול ידני').disabled, true);
+  assert.equal([...container.querySelectorAll('button')].some(b => b.textContent === 'עצור אוטומציה לטיפול ידני'), false);
 });

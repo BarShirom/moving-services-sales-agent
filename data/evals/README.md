@@ -95,6 +95,42 @@ The access case retains elevator=true while recording that the refrigerator cann
 The unknown-floor case requires acknowledgement without inventing a value or satisfying the
 missing requirement. Existing conv-001 through conv-015 remain unchanged.
 
+## Multi-turn recovery checks
+
+Run `node --import ./server/tests/offlineGuard.mjs --import tsx server/src/evals/conversationRecoveryMetrics.ts`
+from the repository root. Append `--show-turns` to inspect each synthetic or anonymized
+turn, the actual previous question, known move details, mock update, expected changes,
+target and response. The command exits nonzero for mismatches. The same checks run under
+`npm test` alongside the separate 34-case suite exercised by `npm run eval`.
+
+[The scenarios](../../server/src/evals/conversationRecoveryCases.ts) use the Israel calendar
+date 2026-12-17. Eight development conversations cover an anonymized reconstruction with
+fictional addresses, synthetic variants, and a sequence adapted from conv-020 and conv-007.
+Two synthetic conversations that supply one city's name while correcting the other belong
+to one held-out family. Both wordings stay together and outside the extraction prompt.
+The split concerns these offline examples only. Compound facts use hand-authored extraction
+patches, and the fallback returns an empty update when a case omits a patch. The real
+conversation handler selects any local shortcut and produces the next state's question.
+The measurements say nothing about live model accuracy or the prevalence of these issues.
+
+| Check | Before (`fa132c3`) | With conversation recovery |
+| --- | ---: | ---: |
+| Responses ending with the unchanged preceding question | 11/25 | 0/25 |
+| Planned medium-size clarifications followed by progress | 0/4 | 4/4 |
+| Turns losing or overwriting a known move fact outside the expected update | 0/23 | 0/23 |
+| TV mentions missing a pending review marker | 2/2 | 0/2 |
+| Responses flagged for unsupported commitments | 0/25 | 0/25 |
+
+The same 10 episodes ran against both revisions. To reproduce the baseline, use the two
+`conversationRecovery*.ts` modules from this revision in `server/src/evals` of a separate
+local checkout of `fa132c3` and run the same command. The earlier workflow fails the new checks.
+Progress requires both a clarification and the correct follow-up. Three replies identify
+a size and one leaves the missing size explicitly open for review. Preservation counts
+turns starting with existing inventory. Every undeclared change to a prior field, including
+an unknown, fails the check. The commitments check covers quote, acceptance and handoff
+states and a limited set of Hebrew markers for pricing, booking, sending or receiving a
+photo. Inspect the transcript for other promises. No metric assigns a tariff.
+
 ## Pricing format and evidence quality
 
 The file is a JSON array with unique stable IDs. Required fields are id, sourceQuality, items,

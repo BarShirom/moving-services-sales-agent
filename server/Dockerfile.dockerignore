@@ -4,6 +4,16 @@
 !package-lock.json
 !server/
 !server/package.json
+# Exact local, digest-checked snapshot inputs for the offline runtime update.
+!server/glibc-repo/
+server/glibc-repo/**
+!server/glibc-repo/x86_64/
+server/glibc-repo/x86_64/**
+!server/glibc-repo/x86_64/APKINDEX.tar.gz
+!server/glibc-repo/x86_64/glibc-2.44-2.44-r38.apk
+!server/glibc-repo/x86_64/glibc-2.44-locale-posix-2.44-r38.apk
+!server/glibc-repo/x86_64/ld-linux-2.44-2.44-r38.apk
+!server/glibc-repo/x86_64/libcrypt1-2.44-2.44-r38.apk
 !server/tsconfig*.json
 !server/src/
 !server/src/**

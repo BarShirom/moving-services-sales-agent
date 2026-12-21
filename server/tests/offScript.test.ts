@@ -16,7 +16,7 @@ const correct = <T>(value: T) => ({ action: 'correct' as const, value });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 function empty(): AIExtraction {
   return { items: [], pickup: location(), dropoff: location(), requestedDate: keep(),
-    requestedTime: keep(), specialAccessNotes: keep() };
+    requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
 }
 function fridge(patch: Partial<AIExtraction['items'][number]> = {}): AIExtraction['items'][number] {
   return { type: 'refrigerator', quantity: keep(), sizeCategory: keep(),
@@ -138,7 +138,9 @@ test('an unrelated unknown fact never globally defers wardrobe dimensions or inv
   const lead = wardrobeLead();
   const question = evaluateRequirements(lead).nextQuestion!;
   const result = await turn(lead, 'אני לא יודע מה מזג האוויר', empty(), question);
-  assert.deepEqual(result.nextQuestion, question);
+  assert.deepEqual(result.nextQuestion?.requirements, question.requirements);
+  assert.notEqual(result.nextQuestion?.text, question.text, 'offer another way to answer without deferring anything');
+  assert.equal(result.lead.conversation?.deferred.length, 0);
   assert.deepEqual(result.lead.moveDetails, lead.moveDetails);
 });
 
@@ -552,7 +554,9 @@ test('an ordinary unanswered question and a will-check message without question 
   lead.moveDetails.dropoff.floor = null;
   const question = evaluateRequirements(lead).nextQuestion!;
   const unanswered = await turn(lead, 'שלום', empty(), question);
-  assert.deepEqual(unanswered.nextQuestion, question);
+  assert.deepEqual(unanswered.nextQuestion?.requirements, question.requirements);
+  assert.notEqual(unanswered.nextQuestion?.text, question.text);
+  assert.equal(unanswered.lead.conversation?.deferred.length, 0);
   assert.equal(unanswered.acknowledgement, undefined);
   const noContext = await turn(lead, 'אבדוק ואעדכן', empty());
   assert.deepEqual(noContext.nextQuestion, question);

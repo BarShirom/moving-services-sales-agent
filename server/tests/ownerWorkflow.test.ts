@@ -45,7 +45,7 @@ test('reported fridge and 15 boxes HTTP flow prices all components and photo ref
     const context = JSON.parse(message.content);
     assert.equal(context.referenceDate, '2026-10-07');
     const data: import('../src/integrations/openai/schema.js').AIExtraction = {
-      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+      items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
     };
     if (calls === 1) {
       data.items = ['refrigerator', 'box'].map(type => ({
@@ -209,7 +209,7 @@ test('HTTP wardrobe loop retains services and pending dimensions through collect
     return { status: 'completed', output: [], output_parsed: {
       items: [{ type: 'wardrobe', quantity: keep(), sizeCategory: keep(), photoStatus: keep(), dimensionsAvailable: set(false),
         dimensions: { width: keep(), height: keep(), depth: keep() }, requiresDisassembly: set(true), requiresAssembly: set(true) }],
-      pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+      pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
     } };
   } });
   let calls = 0;
@@ -221,8 +221,7 @@ test('HTTP wardrobe loop retains services and pending dimensions through collect
       pickup: { city: 'רמת גן', address: 'רחוב דוגמה א 20', floor: 2, elevator: false }, dropoff: { city: 'תל אביב' },
     } };
     if (calls === 2) return { moveDetails: { dropoff: { address: 'רחוב דוגמה ב 12', floor: 3 } } };
-    if (calls === 3) { assert.equal(input.text, 'לא'); return { moveDetails: { dropoff: { elevator: false } } }; }
-    if (calls === 4) return compound(input);
+    if (calls === 3) return compound(input);
     return {};
   }, () => new Date('2026-10-07T09:00:00Z'));
   for (const message of [
@@ -230,6 +229,7 @@ test('HTTP wardrobe loop retains services and pending dimensions through collect
     'רחוב דוגמה ב 12, קומה 3', 'לא', '09/10',
   ]) assert.equal((await app.post('/message', { message })).status, 200);
   const before = await app.get<DemoSnapshot>();
+  assert.equal(before.lead.moveDetails.dropoff.elevator, false);
   assert.equal(before.lead.moveDetails.requestedDate, '2026-10-09');
   const response = await app.post('/message', { message: 'אין לי כרגע את המידות ודרוש פירוק ואחר כך גם הרכבה.' });
   assert.equal(response.status, 200);

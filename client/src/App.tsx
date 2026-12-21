@@ -1,269 +1,418 @@
-import { OwnerView } from './OwnerView';
-import { ConversationMessages } from './ConversationMessages';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { AgentBubble, ConversationMessages, Transcript } from './ConversationMessages';
+import { Dialog } from './Dialog';
 import { Icon } from './Icon';
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import { AgentState } from './AgentState';
-import { currentStage, statusLabel } from './leadPresentation';
-import { useDemoSession } from './useDemoSession';
+import { OwnerView } from './OwnerView';
 import { CustomerQuoteOverview } from './QuoteOverview';
-import type { DemoSnapshot } from './api';
+import { useDemoSession } from './useDemoSession';
+import { closedFallback } from './api';
+import { statusLabel } from './leadPresentation';
 
-const example = 'צריך להעביר מקרר גדול מרמת גן לתל אביב.\nהאיסוף מביאליק 20, קומה 2 בלי מעלית.\nיש גם בערך 15 ארגזים.';
-const stages = ['שיחה ואיסוף פרטים', 'בדיקת בעל העסק ואישור מחיר', 'אישור הלקוח', 'ממתינים לתיאום ידני'];
+const example = 'צריך להעביר מקרר גדול, שידה קטנה וכ-15 ארגזים מרמת גן לתל אביב. האיסוף ברחוב הדגמה 11, קומה 2 בלי מעלית.';
+type Session = ReturnType<typeof useDemoSession>;
 
-function conversationStatus(state: DemoSnapshot | null, loading: boolean, expired: boolean): string {
-  if (loading) return 'מתחברים לשיחה…';
-  if (expired) return 'נדרשת הדגמה חדשה';
-  return state ? statusLabel(state) : 'אין חיבור לשרת';
+function processingUnavailable({ errorCode }: Session) {
+  return ['AI_NOT_CONFIGURED', 'AI_WINDOW_CLOSED', 'AI_BUDGET_EXHAUSTED'].includes(errorCode);
 }
 
-function ConversationPlaceholder({ state, loading, expired, sending, aiUnavailable, blocked, onExample }: {
-  state: DemoSnapshot | null;
-  loading: boolean;
-  expired: boolean;
-  sending: boolean;
-  aiUnavailable: boolean;
-  blocked: boolean;
-  onExample: () => void;
-}) {
-  if (loading) return <div className="conversation-empty">
-    <Icon name="chat" />
-    <p>טוענים את השיחה…</p>
-  </div>;
-  if (!state) return <div className="conversation-empty">
-    <Icon name="chat" />
-    <p>{expired ? 'השיחה הקודמת הסתיימה. התחילו הדגמה חדשה כדי להמשיך.' : 'השיחה תופיע כאן לאחר החיבור לשרת.'}</p>
-  </div>;
-  if (state.lead.messages.length || sending) return null;
-  return <div className="conversation-empty">
-    <span className="welcome-symbol"><Icon name="chat" /></span>
-    <h3>מה צריך להעביר?</h3>
-    <p>{aiUnavailable ? 'אפשר לערוך טיוטה. הודעות שדורשות AI אינן ניתנות לעיבוד כרגע.' : <>
-      כתבו הודעה עם פרטי ההובלה.<br />הסוכן יאסוף את המידע החסר לפני בדיקת בעל העסק.
-    </>}</p>
-    <button type="button" className="example-button" disabled={blocked} onClick={onExample}>טעינת הודעה לדוגמה</button>
-    <small>ההודעה תיכנס לטיוטה. עיבוד AI יתחיל רק לאחר לחיצה על שלח.</small>
-  </div>;
+/** Only a confirmed owner snapshot can direct a visitor to a pricing or quote action. */
+function guidance(session: Session) {
+  const { owner, busy, loading, expired, needsRefresh, retrySeconds, messageCooldown } = session;
+  if (loading) return { text: 'מתחברים להדגמה…', short: 'מתחברים…' };
+  if (busy) return { text: 'מעדכנים את פרטי ההדגמה…', short: 'מעדכנים…' };
+  if (expired) return { text: 'ההדגמה הקודמת הסתיימה.', short: 'השיחה תמה' };
+  if (needsRefresh) return { text: 'יש לרענן את השיחה כדי להמשיך.', short: 'נדרש רענון' };
+  if (!owner) return { text: 'החיבור לשיחה לא הושלם.', short: 'אין חיבור' };
+  const { customer: { lead, quote, nextQuestion }, actions } = owner;
+  if (lead.status === 'HUMAN_HANDOFF') return { text: 'המשך הטיפול ידני מחוץ להדגמה.', short: 'טיפול ידני' };
+  if (lead.status === 'LOST') return { text: 'הפנייה נסגרה.', short: 'הפנייה נסגרה' };
+  if (lead.conversation?.pendingChange?.kind === 'clarify') return { text: 'ממתינים להבהרה מה להסיר מהרשימה.', short: 'בירור פריטים' };
+  if (lead.conversation?.pendingChange) return { text: 'ממתינים לאישור השינוי מהלקוח.', short: 'בירור שינוי' };
+  if (lead.status === 'WON' && quote?.status === 'ACCEPTED') {
+    return { text: 'ההצעה אושרה. נותר לתאם את ההובלה.', short: 'לתיאום ידני' };
+  }
+  if (retrySeconds) return { text: 'יש להמתין לפני הפעולה הבאה.', short: 'נא להמתין' };
+  if (lead.status === 'QUOTE_SENT' && quote?.status === 'SENT') {
+    return { text: <>חזרו <b>ללקוח</b> ובדקו את ההצעה.</>, short: 'בדיקה כלקוח' };
+  }
+  if (actions.approve || actions.adjust) {
+    return { text: <>עכשיו בדקו את המחיר <b>כבעל העסק</b>.</>, short: 'תור בעל העסק' };
+  }
+  if (actions.recalculate && !nextQuestion) {
+    return { text: 'חשבו את המחיר מחדש כבעל העסק.', short: 'חישוב מחדש' };
+  }
+  if (processingUnavailable(session)) return { text: 'עיבוד ההודעות אינו זמין כרגע.', short: 'אין עיבוד כרגע' };
+  if (messageCooldown) return { text: 'יש להמתין לפני שליחת הודעה נוספת.', short: 'נא להמתין' };
+  if (!lead.messages.length) {
+    return { text: <>מתחילים <b>כלקוח</b>. כתבו הודעה או נסו דוגמה.</>, short: 'התחילו כלקוח' };
+  }
+  if (owner.pendingOwnerQuestion) return { text: 'ענו לבעל העסק כלקוח.', short: 'ענו כלקוח' };
+  if (nextQuestion) return { text: <>ענו לסוכן <b>כלקוח</b>.</>, short: 'ענו כלקוח' };
+  return { text: 'השלימו את פרטי ההובלה כלקוח.', short: 'השלימו פרטים' };
 }
 
-export default function App() {
+function Feedback({ session }: { session: Session }) {
   const {
-    state, owner, view, text, setText, error, errorCode, failedSend, notice, expired, loading,
-    pending, confirmation, busy, blocked, retrySeconds, aiRetrySeconds,
-    messageCooldown, knownAiUnavailable, aiUnavailableError, aiUnavailable,
-    recoveryVersion, hasProgress, send, acceptQuote, reset, reconnect,
-    requestReset: requestSessionReset, cancelReset, switchView, updateOwner,
-    setOwnerBusy, handleError,
-  } = useDemoSession();
-  const messageArea = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const confirmPanel = useRef<HTMLElement>(null);
-  const recoveryButton = useRef<HTMLButtonElement>(null);
-  const trigger = useRef<HTMLElement | null>(null);
-  const focusedRecovery = useRef(0);
-  const stage = currentStage(state);
-  const aiClosed = ['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED'].includes(errorCode);
-  const conversationStatusText = conversationStatus(state, loading, expired);
-  const photoRequested = state?.nextQuestion?.requirements.some(requirement => requirement.id === 'item.photo');
+    error,
+    errorCode,
+    expired,
+    needsRefresh,
+    busy,
+    state,
+    retrySeconds,
+    messageCooldown,
+    aiRetrySeconds,
+    failedSend,
+    knownAiUnavailable,
+    notice,
+    reconnect,
+  } = session;
+  // Current recovery text already explains whether processing is closed,
+  // unavailable or briefly busy. A generic heading is only for legacy errors.
+  const showClosedHeading = error === closedFallback;
+  return (
+    <>
+      {notice && (
+        <p className="feedback" role="status">
+          {notice}
+        </p>
+      )}
+      {(expired || error || needsRefresh) && (
+        <div className={'error-banner' + (expired ? ' session-recovery' : '')} role="alert">
+          {expired && (
+            <>
+              <strong>תוקף ההדגמה הסתיים</strong>
+              <p>השיחה וההצעה הקודמות אינן פעילות. טיוטה שלא נשלחה נשמרה.</p>
+            </>
+          )}
+          {showClosedHeading && <strong>עיבוד ה-AI סגור</strong>}
+          {errorCode !== 'SESSION_EXPIRED' && error && <p>{error}</p>}
+          {failedSend && <p>הטיוטה נשמרה ולא נשלחה שוב אוטומטית.</p>}
+          {needsRefresh && <p>יש לרענן את השיחה לפני שממשיכים. שום פעולה לא תישלח שוב.</p>}
+          {(needsRefresh || !state) && (
+            <button type="button" className="cta" disabled={busy || retrySeconds > 0} onClick={() => void reconnect()}>
+              {expired ? 'התחלת הדגמה חדשה' : needsRefresh ? 'רענון השיחה' : 'ניסיון חיבור נוסף'}
+            </button>
+          )}
+          {retrySeconds > 0 && <p>יש להמתין עוד {retrySeconds} שניות. לא ננסה שוב אוטומטית.</p>}
+        </div>
+      )}
+      {knownAiUnavailable && !error && (
+        <p className="feedback" role="status">
+          בניסיון קודם עיבוד ה-AI לא היה זמין. איפוס אינו מחדש את התקציב המשותף.
+        </p>
+      )}
+      {messageCooldown && (
+        <p className="feedback" role="status">
+          אפשר לנסות לשלוח שוב בעוד {aiRetrySeconds} שניות. לא ננסה שוב אוטומטית.
+        </p>
+      )}
+    </>
+  );
+}
 
-  useEffect(() => {
-    if (!state?.lead.messages.length && pending !== 'send') return;
-    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-    // Scroll only the transcript, keeping the introduction and controls in place.
-    const area = messageArea.current;
-    area?.scrollTo?.({ top: area.scrollHeight, behavior });
-  }, [state?.lead.messages.length, pending]);
-  useEffect(() => {
-    if (confirmation) confirmPanel.current?.focus();
-    else trigger.current?.focus();
-  }, [confirmation]);
-  useEffect(() => {
-    if (expired && !busy) recoveryButton.current?.focus();
-  }, [expired, busy]);
-  useEffect(() => {
-    if (recoveryVersion > focusedRecovery.current && !loading && !expired && state) {
-      input.current?.focus();
-      focusedRecovery.current = recoveryVersion;
-    }
-  }, [loading, expired, state?.lead.id, recoveryVersion]);
+function customerStatus({ loading, expired, needsRefresh, state, pending }: Session, review: boolean) {
+  if (loading) return 'מתחברים…';
+  if (expired) return 'ההדגמה הסתיימה';
+  if (needsRefresh) return 'נדרש רענון';
+  if (!state) return 'אין חיבור';
+  if (pending === 'send') return 'בעיבוד…';
+  if (review) return 'ממתין למחיר';
+  switch (state.lead.status) {
+    case 'QUOTE_SENT': return 'הצעה לאישור';
+    case 'WON': return 'ההצעה אושרה';
+    case 'COLLECTING_INFORMATION': return 'תורך לענות';
+    default: return statusLabel(state);
+  }
+}
+
+function CustomerView({ session }: { session: Session }) {
+  const {
+    state,
+    owner,
+    text,
+    setText,
+    staleDraft,
+    busy,
+    pending,
+    blocked,
+    loading,
+    needsRefresh,
+    messageCooldown,
+    send,
+    acceptQuote,
+  } = session;
+  const input = useRef<HTMLTextAreaElement>(null);
+  const [editing, setEditing] = useState(false);
+  const status = state?.lead.status;
+  const messages = state?.lead.messages ?? [];
+  const confirmingChange = !!state?.lead.conversation?.pendingChange;
+  const offering = !confirmingChange && status === 'QUOTE_SENT';
+  const done = !confirmingChange && status === 'WON';
+  const review = owner?.actions.adjust || owner?.actions.approve || (owner?.actions.recalculate && !state?.nextQuestion);
+  const compact = !!(review || offering || done);
+  const showComposer = !compact || editing || !!text;
+  const photoRequested = state?.nextQuestion?.requirements.some(requirement => requirement.id === 'item.photo');
+  const collecting = status === 'COLLECTING_INFORMATION' && !review;
+  const waitingForAgent = collecting && (messageCooldown || processingUnavailable(session));
+  const active = !blocked && (offering || (collecting && !waitingForAgent));
+  const label = waitingForAgent && !blocked ? 'בהמתנה' : customerStatus(session, !!review);
+
   useLayoutEffect(() => {
-    const textarea = input.current;
-    if (!textarea) return;
+    const area = input.current!;
     const resize = () => {
-      textarea.style.height = 'auto';
-      textarea.style.height = (textarea.scrollHeight + textarea.offsetHeight - textarea.clientHeight) + 'px';
+      area.style.height = 'auto';
+      area.style.height = area.scrollHeight + area.offsetHeight - area.clientHeight + 'px';
     };
     resize();
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
-  }, [text, view]);
+  }, [text, showComposer]);
+  useLayoutEffect(() => {
+    setEditing(false);
+  }, [state?.lead.id, messages.at(-1)?.id]);
 
-  function requestReset() {
-    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    requestSessionReset();
-  }
+  useLayoutEffect(() => {
+    if (session.recoveryVersion > 0) document.getElementById('conversation')?.focus({ preventScroll: true });
+  }, [session.recoveryVersion]);
 
   function loadDraft(value: string) {
+    if (text.trim() || blocked) return;
     setText(value);
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
   }
-
-  const errorPanel = error && !expired && <div className="error-banner" role="alert">
-    <strong>{aiClosed ? 'עיבוד ה-AI סגור' : failedSend ? 'לא הצלחנו לעבד את ההודעה' : 'לא הצלחנו להשלים את הפעולה'}</strong>
-    <p>{error}</p>
-    {failedSend && <p>הטיוטה נשמרה ולא נשלחה שוב אוטומטית.</p>}
-    {!state && <button type="button" onClick={() => void reconnect()} disabled={busy || retrySeconds > 0}>
-      ניסיון חיבור נוסף
-    </button>}
-    {retrySeconds > 0 && <p className="retry-wait">יש להמתין עוד {retrySeconds} שניות לפני ניסיון נוסף. לא ננסה שוב אוטומטית.</p>}
-    {state && aiUnavailableError && <>
-      <p>השיחה והטיוטה נשמרו. הודעות שדורשות AI אינן ניתנות לעיבוד כרגע. אפשר לבדוק מידע קיים ולאשר הצעה רק כשמצב הפנייה מאפשר זאת. איפוס ההדגמה אינו מחדש את התקציב המשותף.</p>
-      {view === 'customer' && hasProgress && <div className="error-actions">
-        <button type="button" disabled={blocked} onClick={() => void switchView('owner')}>לבדיקת הפנייה הקיימת</button>
-      </div>}
-    </>}
-  </div>;
-
-  return <div className="app-shell" dir="rtl">
-    <a className="skip-link" href="#main-content">דילוג להדגמה</a>
-    <header className="page-header">
-      <p className="hero-kicker">סוכן מכירות לשירותי הובלה</p>
-      <h1>מפניית לקוח להצעת מחיר באישור בעל העסק</h1>
-      <p className="hero-copy">מתחילים בשיחת הלקוח, ממשיכים לבדיקת בעל העסק ומאשרים הצעת מחיר.</p>
-    </header>
-    <section className="how-it-works" aria-labelledby="how-heading">
-      <h2 id="how-heading">איך זה עובד?</h2>
-      <ul>
-        <li>ה-AI מחלץ את פרטי ההובלה מהשיחה.</li>
-        <li>מנוע התמחור מחשב המלצת מחיר לפי כללים מוגדרים.</li>
-        <li>בעל העסק בודק ומאשר את המחיר לפני שליחת ההצעה.</li>
-      </ul>
-    </section>
-    <main id="main-content" tabIndex={-1}>
-      <div className="workflow-guide" aria-label="שלבי ההדגמה">
-        <ol>{stages.map((label, index) => {
-          const current = stage === index;
-          const complete = stage !== null && index < stage;
-          const className = 'workflow-step' + (current ? ' current' : complete ? ' complete' : '');
-          return <li key={label} className={className} aria-current={current ? 'step' : undefined}>
-            <span className="step-index" aria-hidden="true">{index + 1}</span>
-            <span className="step-label">{label}</span>
-          </li>;
-        })}</ol>
-        {state?.lead.status === 'HUMAN_HANDOFF' && <p role="status">האוטומציה נעצרה. המשך הטיפול ידני ומתרחש מחוץ להדגמה.</p>}
-        {state?.lead.status === 'LOST' && <p role="status">הפנייה נסגרה. אפשר להתחיל הדגמה חדשה.</p>}
+  return (
+    <section className="panel customer" aria-labelledby="customerTitle">
+      <div className="top">
+        <div className="who">
+          <span className="identity">
+            <Icon name="user" />
+          </span>
+          <h2 id="customerTitle">הלקוח</h2>
+        </div>
+        <span className={'status' + (active ? ' act' : '')} role="status">
+          {label}
+        </span>
       </div>
-      <nav className="view-switch" aria-label="תצוגת ההדגמה">
-        <button type="button" aria-pressed={view === 'customer'} disabled={blocked} onClick={() => void switchView('customer')}>לקוח</button>
-        <button type="button" aria-pressed={view === 'owner'} disabled={blocked} onClick={() => void switchView('owner')}>בעל העסק</button>
-      </nav>
-      {notice && <p className="owner-notice" role="status">{notice}</p>}
-      {state && knownAiUnavailable && !aiUnavailableError && <p className="error-banner" role="status">בניסיון קודם עיבוד ה-AI לא היה זמין. אפשר לערוך טיוטה ולבדוק מידע קיים. אישור הצעה אפשרי רק כשמצב הפנייה מאפשר זאת. איפוס ההדגמה אינו מחדש את התקציב המשותף.</p>}
-      {expired && <section className="session-recovery" role="alert" aria-labelledby="session-heading">
-        <h2 id="session-heading">תוקף ההדגמה הסתיים</h2>
-        <p>השיחה וההצעה הקודמות אינן פעילות. התחילו הדגמה חדשה כדי להמשיך. הטיוטה שלא נשלחה נשמרה; שום הודעה או אישור לא יישלחו שוב אוטומטית.</p>
-        <button type="button" ref={recoveryButton} disabled={busy || retrySeconds > 0} onClick={() => void reconnect()}>התחלת הדגמה חדשה</button>
-        {retrySeconds > 0 && <p>יש להמתין עוד {retrySeconds} שניות לפני ניסיון נוסף. לא ננסה שוב אוטומטית.</p>}
-        {errorCode !== 'SESSION_EXPIRED' && error && <p>{error}</p>}
-      </section>}
-      {confirmation && <section className="confirmation-panel" role="alertdialog" aria-labelledby="replace-heading" aria-describedby="replace-description" tabIndex={-1} ref={confirmPanel} onKeyDown={event => {
-        if (event.key === 'Escape') cancelReset();
-      }}>
-        <h2 id="replace-heading">להתחיל מחדש ולמחוק את השיחה הנוכחית?</h2>
-        <p id="replace-description">הפרטים, ההחלטות וההצעה הנוכחיים יוסרו, וגם הטיוטה תימחק. תיפתח שיחה ריקה. איפוס ההדגמה אינו מחדש את תקציב ה-AI המשותף.</p>
-        <button type="button" className="confirm-replace" disabled={busy || retrySeconds > 0} onClick={() => void reset()}>אישור איפוס ההדגמה</button>
-        <button type="button" disabled={busy} onClick={cancelReset}>ביטול והמשך השיחה</button>
-      </section>}
-      {view === 'owner' && owner ? <>
-        {errorPanel}
-        <OwnerView
-          disabled={blocked}
-          owner={owner}
-          onChange={updateOwner}
-          onBusy={setOwnerBusy}
-          onError={handleError}
-          onReset={async () => requestReset()}
-          onCustomer={() => void switchView('customer')}
-        />
-      </> : <>
-        <div className="customer-layout">
-          <section className="conversation-card" aria-labelledby="conversation-heading">
-            <div className="conversation-header">
-              <div>
-                <h2 id="conversation-heading">השיחה שלכם</h2>
-                <span className="status-label" role="status">{conversationStatusText}</span>
+      <Transcript key={state?.lead.id} lastId={messages.at(-1)?.id} busy={busy}>
+        {state && (
+          <>
+            <AgentBubble>
+              היי! מה צריך להעביר ומאיפה?
+              {!messages.length && !text.trim() && (
+                <button type="button" className="cta example-button" disabled={blocked} onClick={() => loadDraft(example)}>
+                  טעינת הודעה לדוגמה
+                </button>
+              )}
+            </AgentBubble>
+            <ConversationMessages messages={messages} quote={state.quote} />
+          </>
+        )}
+        {loading && <AgentBubble>טוענים את השיחה…</AgentBubble>}
+        {pending === 'send' && (
+          <>
+            <div className="turn out">
+              <div className="bubble">
+                <span className="name">לקוח · בעיבוד</span>
+                {text}
               </div>
-              <button type="button" className="reset-button" onClick={requestReset} disabled={blocked || !state}>
-                <Icon name="reset" />{pending === 'reset' ? 'מאפסים…' : 'איפוס הדגמה'}
+            </div>
+            <p className="processing" role="status">
+              {status === 'HUMAN_HANDOFF' ? 'שומרים בשיחה הזמנית…' : 'הסוכן מעבד את ההודעה…'}
+            </p>
+          </>
+        )}
+        {status === 'HUMAN_HANDOFF' && (
+          <p className="feedback">
+            הודעות נוספות נשמרות רק בשיחת ההדגמה הזמנית. אין כאן צ׳אט עם נציג או חזרה אוטומטית לשיחה.
+          </p>
+        )}
+        {photoRequested && (
+          <div className="photo-help">
+            <p>בהדגמה אין אפשרות להעלות תמונות. אפשר לציין שאין תמונה זמינה.</p>
+            <button
+              type="button"
+              className="tool"
+              disabled={blocked || !!text.trim()}
+              onClick={() => loadDraft('אין לי כרגע')}
+            >
+              הכנסת תשובה: אין לי תמונה כרגע
+            </button>
+          </div>
+        )}
+        <Feedback session={session} />
+      </Transcript>
+      <div id="customerFoot">
+        {state && !needsRefresh && !confirmingChange && (
+          <CustomerQuoteOverview
+            key={state.quote?.id}
+            state={state}
+            disabled={blocked}
+            accepting={pending === 'accept'}
+            onAccept={() => void acceptQuote()}
+          />
+        )}
+        {compact && !text && (
+          <div className="alternative">
+            {review && <span className="waiting">המחיר בבדיקת בעל העסק</span>}
+            <button
+              type="button"
+              className="link"
+              disabled={blocked}
+              aria-expanded={editing}
+              aria-controls="composer"
+              onClick={() => setEditing(!editing)}
+            >
+              {editing ? 'סגירת שדה ההודעה' : 'עדכון פרטים'}
+            </button>
+          </div>
+        )}
+        <form
+          id="composer"
+          className="composer"
+          hidden={!showComposer}
+          onSubmit={event => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          {staleDraft && (
+            <p className="feedback" id="draft-warning" role="status">
+              השאלה השתנתה. הטיוטה נשמרה. ערכו אותה לפני השליחה.
+            </p>
+          )}
+          <label className="sr" htmlFor="customer-message">
+            הודעת הלקוח
+          </label>
+          <div className="dock">
+            <textarea
+              className="draft"
+              ref={input}
+              id="customer-message"
+              value={text}
+              onChange={event => setText(event.target.value)}
+              maxLength={4000}
+              disabled={blocked || !state}
+              rows={1}
+              placeholder="כתבו הודעה…"
+              aria-describedby={staleDraft ? 'privacy draft-warning' : 'privacy'}
+              onKeyDown={event => {
+                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void send();
+                }
+              }}
+            />
+            <button type="submit" className="cta send-button" disabled={blocked || messageCooldown || staleDraft || !text.trim() || !state}>
+              <Icon name="send" />
+              {pending === 'send' ? 'מעבד…' : 'שליחה'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+}
+
+export default function App() {
+  const session = useDemoSession();
+  const guide = guidance(session);
+  const { owner, state, error, blocked, pending, confirmation, busy, requestReset, reset, cancelReset } = session;
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Mobile browsers may resize only the visual viewport for the keyboard.
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const resize = () => {
+      if (!frame.current || viewport.scale !== 1) return;
+      frame.current.style.setProperty('--room', viewport.height + 'px');
+      frame.current.style.setProperty('--viewport-top', viewport.offsetTop + 'px');
+      frame.current.classList.toggle('keyboard', viewport.height < window.innerHeight - 120);
+    };
+    resize();
+    viewport.addEventListener('resize', resize);
+    viewport.addEventListener('scroll', resize);
+    return () => {
+      viewport.removeEventListener('resize', resize);
+      viewport.removeEventListener('scroll', resize);
+    };
+  }, []);
+  return (
+    <div id="frame" className="app-shell" dir="rtl" ref={frame}>
+      <a className="skip-link" href="#conversation">
+        דילוג לשיחה
+      </a>
+      <main id="demo">
+        <header>
+          <div className="brand">
+            <span className="mark">
+              <Icon name="truck" />
+            </span>
+            <h1>סוכן הובלות</h1>
+            <span className="pill demo-label">הדגמה</span>
+            <span className="pill short-guide" role="status">{guide.short}</span>
+          </div>
+          <button
+            type="button"
+            className="tool reset reset-button"
+            aria-label="התחלה מחדש"
+            disabled={(blocked && !confirmation) || !state}
+            onClick={requestReset}
+          >
+            <Icon name="restart" />
+            <span className="long">{pending === 'reset' ? 'מאפסים…' : 'התחלה מחדש'}</span>
+          </button>
+        </header>
+        <p className="intro" role="status">{guide.text}</p>
+        <div className="grid">
+          <CustomerView session={session} />
+          <section className="panel owner" aria-labelledby="ownerTitle">
+            {owner ? (
+              <OwnerView
+                key={owner.customer.lead.id + ':' + owner.revision}
+                owner={owner}
+                disabled={blocked}
+                error={session.failedSend ? '' : error}
+                act={session.act}
+                recalculate={session.recalculate}
+                refresh={session.refresh}
+                onReset={requestReset}
+              />
+            ) : (
+              <>
+                <div className="top">
+                  <div className="who">
+                    <span className="identity">
+                      <Icon name="shop" />
+                    </span>
+                    <h2 id="ownerTitle">בעל העסק</h2>
+                  </div>
+                </div>
+                <p className="feedback" role="status">
+                  {busy ? 'מעדכנים את פרטי הפנייה…' : 'הפרטים יופיעו לאחר חיבור מחדש.'}
+                </p>
+              </>
+            )}
+          </section>
+        </div>
+        <p id="privacy" className="notice">
+          <Icon name="info" />
+          השתמשו בפרטים בדויים בלבד. בהדגמה אין שליחה לעסק או הזמנה בפועל. תקציב ה-AI משותף ומצטבר.
+        </p>
+        {confirmation && (
+          <Dialog alert title="להתחיל מחדש?" onClose={cancelReset}>
+            <p>השיחה, הפרטים, ההצעה והטיוטה יימחקו. איפוס ההדגמה אינו מחדש את תקציב ה-AI המשותף.</p>
+            <div className="smallTools">
+              <button className="tool cancel-reset" data-initial-focus onClick={cancelReset}>
+                ביטול והמשך השיחה
+              </button>
+              <button className="cta confirm-replace" disabled={busy} onClick={() => void reset()}>
+                אישור איפוס ההדגמה
               </button>
             </div>
-            {state && <CustomerQuoteOverview state={state} disabled={blocked} accepting={pending === 'accept'} onAccept={() => void acceptQuote()} />}
-            {state?.lead.status === 'HUMAN_HANDOFF' && <section className="handoff-help" aria-labelledby="handoff-heading">
-              <h3 id="handoff-heading">האוטומציה נעצרה</h3>
-              <p>המשך הטיפול מתבצע מחוץ להדגמה. אין כאן תיבת נציג או חזרה אוטומטית לשיחה. הודעות נוספות נשמרות רק בשיחת ההדגמה הזמנית.</p>
-              <button type="button" disabled={blocked} onClick={requestReset}>איפוס והתחלת שיחה חדשה</button>
-            </section>}
-            <div ref={messageArea} className="message-area" role="log" aria-label="הודעות השיחה" aria-live="polite" aria-busy={busy}>
-              <ConversationPlaceholder
-                state={state}
-                loading={loading}
-                expired={expired}
-                sending={pending === 'send'}
-                aiUnavailable={aiUnavailable}
-                blocked={blocked}
-                onExample={() => loadDraft(example)}
-              />
-              <ConversationMessages messages={state?.lead.messages ?? []} />
-              {pending === 'send' && <>
-                <div className="message customer">
-                  <span className="message-label">הלקוח · בעיבוד</span>
-                  <div className="bubble pending-bubble">{text}</div>
-                </div>
-                <div className="processing" role="status">
-                  <span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>
-                  {state?.lead.status === 'HUMAN_HANDOFF' ? 'שומרים את ההודעה בשיחת ההדגמה הזמנית…' : 'הסוכן מעבד את ההודעה…'}
-                </div>
-              </>}
-            </div>
-            <form className="composer" onSubmit={event => {
-              event.preventDefault();
-              void send();
-            }}>
-              {errorPanel}
-              {photoRequested && <div className="photo-help">
-                <p>בהדגמה אין אפשרות להעלות תמונות. אם אין תמונה זמינה, אפשר לציין זאת; בעל העסק יצטרך לאשר המשך בלעדיה.</p>
-                <button type="button" disabled={blocked} onClick={() => loadDraft('אין לי כרגע')}>הכנסת תשובה: אין לי תמונה כרגע</button>
-                <small>התשובה תיכנס לטיוטה ותישלח רק בלחיצה על שלח.</small>
-              </div>}
-              <label className="visually-hidden" htmlFor="customer-message">הודעת הלקוח</label>
-              <p className="composer-guidance">פרטים סינתטיים בלבד. עיבוד AI כפוף לתקציב משותף ומצטבר שאינו מתחדש אוטומטית.</p>
-              {messageCooldown && <p className="composer-guidance" role="status">אפשר לנסות לשלוח שוב בעוד {aiRetrySeconds} שניות. לא ננסה שוב אוטומטית. אפשר לבדוק מידע קיים ולאשר הצעה כשמצב הפנייה מאפשר זאת.</p>}
-              <div className="composer-row">
-                <textarea ref={input} id="customer-message" value={text} onChange={event => setText(event.target.value)} maxLength={4000} disabled={blocked || !state} rows={1} placeholder="כתבו הודעה…" onKeyDown={event => {
-                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                    event.preventDefault();
-                    void send();
-                  }
-                }} />
-                <button type="submit" className="send-button" disabled={blocked || messageCooldown || !text.trim() || !state}>{pending === 'send' ? 'מעבד…' : 'שלח'}<Icon name="send" /></button>
-              </div>
-            </form>
-          </section>
-          <AgentState state={state} />
-        </div>
-        {state && ['AWAITING_REVIEW', 'READY_FOR_PRICING'].includes(state.lead.status) && <button className="primary-button continue-review" type="button" disabled={blocked} onClick={() => void switchView('owner')}>המשך לבדיקת בעל העסק</button>}
-        {state && <details className="debug-panel">
-          <summary>נתונים למפתחים · JSON</summary>
-          <pre dir="ltr">{JSON.stringify(state, null, 2)}</pre>
-        </details>}
-      </>}
-    </main>
-    <footer className="app-footer">
-      <nav aria-label="מידע על הפרויקט">
-        <a href="https://github.com/BarShirom/moving-services-sales-agent" target="_blank" rel="noopener noreferrer">קוד הפרויקט</a>
-        <a href="https://barshirom.com/" target="_blank" rel="noopener noreferrer">האתר של בר שירום</a>
-      </nav>
-      <p>© 2026 בר שירום · הדגמת מוצר לשירותי הובלה</p>
-    </footer>
-  </div>;
+          </Dialog>
+        )}
+      </main>
+    </div>
+  );
 }

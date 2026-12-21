@@ -13,6 +13,9 @@ import { AIExtractionError } from '../src/integrations/openai/errors.js';
 import { createAIExtractor, type StructuredResponse } from '../src/integrations/openai/extractMessageWithAI.js';
 import { AI_WINDOW_PROJECT_ID, AIWindowError, createAIWindow, type AIWindow } from '../src/safety/aiWindow.js';
 import { browser } from './browser.js';
+import { DemoSessionStore } from '../src/demo/sessions.js';
+import { acceptCustomerResult, ownerSnapshot, sampleOwnerState } from '../src/demo/ownerWorkflow.js';
+import { processCustomerMessageWithExtractor } from '../src/domain/conversation/processCustomerMessage.js';
 
 // Every provider response and credential in this file is synthetic. The test preloader
 // blocks external networking; fake fetch exercises the installed SDK without dispatch.
@@ -23,7 +26,7 @@ const privateSentinel = 'SYNTHETIC_PRIVATE_PAYLOAD_NEVER_LOG';
 const keep = () => ({ action: 'keep' as const });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 const empty = () => ({ items: [], pickup: location(), dropoff: location(),
-  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep() });
+  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [] });
 const input = () => ({ lead: createLead(), text: privateSentinel });
 const completed = (parsed: unknown = empty()): StructuredResponse =>
   ({ status: 'completed', output: [], output_parsed: parsed });
@@ -599,6 +602,64 @@ test('provider metadata and inner classification survive durable-window error wr
   assert.doesNotMatch(journal(), new RegExp(privateSentinel));
 });
 
+test('rejected literal evidence preserves the pending decision and the durable window closes without a retry', async t => {
+  const { window, journal } = durable(t);
+  const events: unknown[] = [];
+  const sessionStore = new DemoSessionStore();
+  const { session, id } = sessionStore.create();
+  const sample = sampleOwnerState();
+  const prior = 'לא צריך להעביר את המקרר';
+  const pending = await processCustomerMessageWithExtractor(sample.customer.lead, prior, {
+    lastQuestion: sample.customer.nextQuestion ?? undefined, extractor: () => ({}),
+  });
+  session.state = acceptCustomerResult(sample, pending);
+  const before = structuredClone(session.state);
+  const question = before.customer.nextQuestion!;
+  assert.equal(before.customer.lead.conversation?.pendingChange?.kind, 'remove');
+  assert.equal(ownerSnapshot(before).actions.approve, false);
+
+  let calls = 0;
+  const extractor = createAIExtractor({ window, env, onDiagnostic: event => { events.push(event); }, request: async () => {
+    calls++;
+    return completed({ ...empty(), pickup: { ...location(), floor: { action: 'correct', value: 7 } },
+      intents: [{ kind: 'remove', item: 'refrigerator', evidence: prior }] });
+  } });
+  const server = createApp({ sessionStore, extractor, secureCookies: false }).listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/demo/message';
+  const send = () => fetch(url, { method: 'POST', headers: {
+    'X-Demo-Request': '1', Cookie: 'moving-demo=' + id, 'Content-Type': 'application/json',
+  }, body: JSON.stringify({ message: 'ביררתי והאיסוף מקומה 7', confirmationId: question.confirmationId }) });
+  const response = await send();
+  assert.equal(response.status, 503);
+  const body = await response.json() as { error: { code: string; message: string } };
+  assert.equal(body.error.code, 'AI_WINDOW_CLOSED');
+  assert.match(body.error.message, /לא הצלחתי לוודא.*לא שיניתי.*סגור/);
+  assert.ok(body.error.message.endsWith(question.text));
+  assert.doesNotMatch(body.error.message, /שוב|מחר|intents|evidence|latest_message_span|קומה 7|לא צריך להעביר/);
+  assert.deepEqual(session.state, before);
+  assert.equal(calls, 1);
+  const diagnostic = only(events);
+  assert.equal(diagnostic.validationField, 'intents[].evidence');
+  assert.equal(diagnostic.validationRule, 'latest_message_span');
+  assert.equal(diagnostic.windowReason, 'request_failed');
+  assert.equal(diagnostic.localHttpStatus, 503);
+  const spent = window.snapshot(), retained = journal();
+  assert.equal(spent.state, 'closed');
+  assert.equal(spent.attempts, 1);
+  assert.ok(spent.reservedMicros > 0);
+  const blocked = await send();
+  assert.equal(blocked.status, 503);
+  const next = await blocked.json() as typeof body;
+  assert.match(next.error.message, /סגור/);
+  assert.doesNotMatch(next.error.message, /לא הצלחתי לוודא/, 'closed admission never claims a new validation failure');
+  assert.deepEqual(session.state, before);
+  assert.equal(calls, 1);
+  assert.deepEqual(window.snapshot(), spent);
+  assert.equal(journal(), retained);
+});
+
 test('real loopback router exposes only public AI_WINDOW_CLOSED after durable SDK failure and preserves session state', async t => {
   const { window, journal } = durable(t);
   const events: unknown[] = [];
@@ -628,6 +689,7 @@ test('real loopback router exposes only public AI_WINDOW_CLOSED after durable SD
   assert.deepEqual(Object.keys(body), ['error']);
   assert.deepEqual(Object.keys(body.error).sort(), ['code', 'message']);
   assert.equal(body.error.code, 'AI_WINDOW_CLOSED');
+  assert.match(body.error.message, /תקלה.*סגור.*לדבר עם נציג/);
   assert.doesNotMatch(JSON.stringify(body), /providerHttpStatus|providerRequestId|invalid_api_key|diagnostic|401/);
   assert.doesNotMatch(JSON.stringify(body), new RegExp(privateSentinel));
   assert.deepEqual(await (await visit(root + '/api/demo')).json(), before);

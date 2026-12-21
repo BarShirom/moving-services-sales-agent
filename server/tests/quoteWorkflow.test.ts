@@ -257,7 +257,7 @@ function relativeDateOutput(action: 'set' | 'correct'): AIExtraction {
   const keep = () => ({ action: 'keep' as const });
   const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
   return { items: [], pickup: location(), dropoff: location(), requestedDate: { action, value: 'מחר' },
-    requestedTime: keep(), specialAccessNotes: keep() };
+    requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
 }
 
 test('an explicit relative-date correction invalidates a sent quote and requires a fresh owner approval', async () => {

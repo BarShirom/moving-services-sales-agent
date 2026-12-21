@@ -44,7 +44,7 @@ const keep = () => ({ action: 'keep' });
 const set = value => ({ action: 'set', value });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 const empty = () => ({ items: [], pickup: location(), dropoff: location(),
-  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep() });
+  requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [] });
 const item = type => ({ type, quantity: keep(), sizeCategory: keep(), photoStatus: keep(),
   dimensionsAvailable: keep(), dimensions: { width: keep(), height: keep(), depth: keep() },
   requiresDisassembly: keep(), requiresAssembly: keep() });

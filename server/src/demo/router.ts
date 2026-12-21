@@ -3,17 +3,20 @@ import express from 'express';
 import { DemoSessionError, DemoSessionStore, expiredSession, sessionCookie, type DemoSession } from './sessions.js';
 import { z } from 'zod';
 import { processCustomerMessageWithExtractor, type MessageExtractor } from '../domain/conversation/processCustomerMessage.js';
-import { buildExtractionRequest, extractMessageWithAI } from '../integrations/openai/extractMessageWithAI.js';
+import { buildExtractionRequest, extractMessageWithAI, ProcessingWindowError } from '../integrations/openai/extractMessageWithAI.js';
+import { messageRecovery } from './messageRecovery.js';
 import { DemoProtection, ProtectionError, protectionResponse } from './protection.js';
 import { admittedClientIP } from './clientIdentity.js';
 import { AIExtractionError } from '../integrations/openai/errors.js';
 import { AIWindowError } from '../safety/aiWindow.js';
 import { ownerActionSchema, reviewTokenSchema, OwnerWorkflowError } from '../domain/ownerReview/types.js';
+import { isQuoteAcceptance } from '../domain/quote/quoteScope.js';
 import { acceptCustomerResult, applyOwnerAction, assertReviewToken, freshOwnerState, generatePricing,
   handleQuoteReply, ownerSnapshot, recordHandoffMessage, sampleOwnerState } from './ownerWorkflow.js';
 
 const messageBody = z.object({
   message: z.string().max(4_000).refine(value => value.trim().length > 0),
+  confirmationId: z.string().uuid().optional(),
   quoteId: z.string().min(1).optional(), quoteVersion: z.number().int().positive().optional(),
 }).strict().refine(value => (value.quoteId === undefined) === (value.quoteVersion === undefined), 'Quote identity and version must be supplied together.');
 export function createDemoRouter(extractor: MessageExtractor = extractMessageWithAI, now: () => Date = () => new Date(),
@@ -85,6 +88,13 @@ export function createDemoRouter(extractor: MessageExtractor = extractMessageWit
     const session = current(response);
     const parsed = messageBody.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: { code: 'INVALID_MESSAGE', message: 'יש להזין הודעה באורך של עד 4,000 תווים.' } }); return; }
+    // Tabs share a session. Never bind an unaddressed "yes" to a newly active offer.
+    const unboundAcceptance = session.state.activeQuoteQuestionId !== null
+      && parsed.data.quoteId === undefined && isQuoteAcceptance(parsed.data.message);
+    if (unboundAcceptance || parsed.data.confirmationId !== session.state.customer.nextQuestion?.confirmationId) {
+      response.status(409).json({ error: { code: 'STALE_REVIEW', message: 'השאלה השתנתה. רעננו את השיחה וענו על השאלה העדכנית.' } });
+      return;
+    }
     if (session.state.customer.lead.status === 'HUMAN_HANDOFF') {
       session.state = recordHandoffMessage(session.state, parsed.data.message);
       response.json(session.state.customer); return;
@@ -106,22 +116,27 @@ export function createDemoRouter(extractor: MessageExtractor = extractMessageWit
       session.state = acceptCustomerResult(session.state, result, timestamp);
       response.json(session.state.customer);
     } catch (error) {
+      const recovery = messageRecovery(session.state.customer);
       if (error instanceof AIWindowError) {
-        response.status(503).json({ error: { code: 'AI_WINDOW_CLOSED',
-          message: 'עיבוד ה-AI סגור כרגע. ההודעה לא עובדה והמידע הקודם נשמר.' } }); return;
+        // Admission can also be temporarily busy. Only consult the gate's
+        // own data property, never an arbitrary error getter or message.
+        const reason = Object.getOwnPropertyDescriptor(error, 'reason')?.value;
+        const kind = error instanceof ProcessingWindowError ? error.failure
+          : reason === 'busy' || reason === 'rate_limited' ? 'busy' : reason === 'budget_exhausted' ? 'exhausted' : 'closed';
+        response.status(503).json({ error: { code: 'AI_WINDOW_CLOSED', message: recovery.AI_WINDOW_CLOSED[kind] } }); return;
       }
       if (error instanceof ProtectionError) { protectionResponse(error, response); return; }
       if (error instanceof DemoSessionError) { response.status(error.status).json({ error: { code: error.code, message: error.message } }); return; }
       if (error instanceof OwnerWorkflowError) {
         response.status(409).json({ error: { code: error.code, message: error.message } }); return;
       }
-      const missingKey = error instanceof AIExtractionError && error.code === 'MISSING_API_KEY';
-      response.status(missingKey ? 503 : 502).json({ error: {
-        code: missingKey ? 'AI_NOT_CONFIGURED' : 'EXTRACTION_FAILED',
-        message: missingKey
-          ? 'עיבוד ה-AI אינו זמין כרגע. ההודעה לא עובדה והמידע הקודם נשמר.'
-          : 'לא הצלחנו לעבד את ההודעה כרגע. המידע הקודם נשמר. אפשר לנסות לשלוח שוב.',
-      } });
+      const failure = error instanceof AIExtractionError ? error.code : undefined;
+      if (failure === 'MISSING_API_KEY') {
+        response.status(503).json({ error: { code: 'AI_NOT_CONFIGURED', message: recovery.AI_NOT_CONFIGURED.disabled } }); return;
+      }
+      const kind = failure === 'INVALID_EXTRACTION' || failure === 'NO_STRUCTURED_OUTPUT' ? 'invalid'
+        : failure === 'REQUEST_FAILED' ? 'transport' : failure === 'CONTEXT_TOO_LARGE' ? 'tooLong' : 'unknown';
+      response.status(502).json({ error: { code: 'EXTRACTION_FAILED', message: recovery.EXTRACTION_FAILED[kind] } });
     } finally { store.release(session); }
   });
   const bodyError: express.ErrorRequestHandler = (error, _request, response, _next) => {

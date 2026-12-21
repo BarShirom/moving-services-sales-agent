@@ -18,7 +18,7 @@ const set = <T>(value: T) => ({ action: 'set' as const, value });
 const correct = <T>(value: T) => ({ action: 'correct' as const, value });
 const location = () => ({ city: keep(), address: keep(), floor: keep(), elevator: keep() });
 function empty(): AIExtraction {
-  return { items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep() };
+  return { items: [], pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [] };
 }
 function item(): AIExtraction['items'][number] {
   return { type: 'refrigerator', quantity: keep(), sizeCategory: keep(), photoStatus: keep(), dimensionsAvailable: keep(),
@@ -176,9 +176,9 @@ test('valid empty/keep, zero, false, normalized dates and explicit corrections r
 });
 
 test('fixed metadata vocabulary is frozen, structural and has exactly the reviewed pairs', () => {
-  assert.equal(VALIDATION_DOMAIN_PAIRS.length, 36); assert.equal(VALIDATION_SCHEMA_FIELDS.length, 67);
-  assert.equal(VALIDATION_SCHEMA_CODES.length, 11); assert.equal(VALIDATION_FIELD_RULE_PAIRS.length, 774);
-  assert.equal(new Set(VALIDATION_FIELD_RULE_PAIRS.map(pair => pair.join('\n'))).size, 774);
+  assert.equal(VALIDATION_DOMAIN_PAIRS.length, 38); assert.equal(VALIDATION_SCHEMA_FIELDS.length, 72);
+  assert.equal(VALIDATION_SCHEMA_CODES.length, 11); assert.equal(VALIDATION_FIELD_RULE_PAIRS.length, 831);
+  assert.equal(new Set(VALIDATION_FIELD_RULE_PAIRS.map(pair => pair.join('\n'))).size, 831);
   assert.ok(Object.isFrozen(VALIDATION_FIELD_RULE_PAIRS));
   for (const [field, rule] of VALIDATION_FIELD_RULE_PAIRS) {
     assert.deepEqual(sanitizeValidationMetadata({ validationField: field, validationRule: rule }), { validationField: field, validationRule: rule });

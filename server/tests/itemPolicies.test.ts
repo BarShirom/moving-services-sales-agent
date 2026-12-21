@@ -63,7 +63,7 @@ function extractionFixture(type: string): unknown {
   return {
     items: [{ type, quantity: keep(), sizeCategory: keep(), photoStatus: keep(), dimensionsAvailable: keep(),
       dimensions: { width: keep(), height: keep(), depth: keep() }, requiresDisassembly: keep(), requiresAssembly: keep() }],
-    pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(),
+    pickup: location(), dropoff: location(), requestedDate: keep(), requestedTime: keep(), specialAccessNotes: keep(), intents: [],
   };
 }
 

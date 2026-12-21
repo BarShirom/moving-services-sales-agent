@@ -28,10 +28,21 @@ const positive = (value: number) => Number.isFinite(value) && value > 0;
 const quantity = (value: number) => Number.isSafeInteger(value) && value > 0;
 const nonblank = (value: string) => value.trim().length > 0 && value.length <= 2_000;
 
-export function convertAIExtraction(output: unknown, lead: Lead, context: { referenceDate?: string } = {}): ExtractionResult {
+export function convertAIExtraction(output: unknown, lead: Lead, context: { referenceDate?: string; text?: string } = {}): ExtractionResult {
   const parsed = AIExtractionSchema.safeParse(output);
   if (!parsed.success) throw new AIExtractionError('INVALID_EXTRACTION', 'Invalid AI extraction at schema.', safeZodIssues(parsed.error.issues));
   const data = parsed.data;
+  const seenIntents = new Set<string>();
+  for (const { kind, item, evidence } of data.intents) {
+    // Never trust a history quote, a generated paraphrase or an empty/control-only span.
+    if (!context.text?.includes(evidence) || evidence !== evidence.trim()
+      || !/[\p{L}\p{N}]/u.test(evidence) || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(evidence)) {
+      invalid('intents[].evidence', 'intents[].evidence', 'latest_message_span');
+    }
+    const key = kind + ':' + item;
+    if (seenIntents.has(key)) invalid('intents', 'intents', 'unique_intent_target');
+    seenIntents.add(key);
+  }
   const moveDetails: NonNullable<ExtractionResult['moveDetails']> = {};
   for (const side of ['pickup', 'dropoff'] as const) {
     const patch: LocationPatch = {};
@@ -88,5 +99,8 @@ export function convertAIExtraction(output: unknown, lead: Lead, context: { refe
     'requestedTime', 'requestedTime', value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value), 'time_hh_mm');
   write(moveDetails, 'specialAccessNotes', data.specialAccessNotes, lead.moveDetails.specialAccessNotes,
     'specialAccessNotes', 'specialAccessNotes', nonblank, 'nonblank_text');
-  return Object.keys(moveDetails).length ? { moveDetails } : {};
+  return {
+    ...(data.intents.length ? { intents: data.intents } : {}),
+    ...(Object.keys(moveDetails).length ? { moveDetails } : {}),
+  };
 }

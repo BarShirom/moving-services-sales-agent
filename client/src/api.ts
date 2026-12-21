@@ -2,14 +2,17 @@ import type { OwnerSnapshot } from '../../server/src/demo/ownerTypes';
 import type { OwnerAction, ReviewToken } from '../../server/src/domain/ownerReview/types';
 export type { OwnerSnapshot, OwnerAction };
 import type { DemoSnapshot } from '../../server/src/demo/types';
+import { messageRecovery } from '../../server/src/demo/messageRecovery';
 export type { DemoSnapshot };
+
+export const closedFallback = 'עיבוד ה-AI בהדגמה זו סגור. תקציב הבטא משותף ומצטבר ואינו מתחדש אוטומטית.';
 
 /** Safe API identity for explicit UI recovery; never retries a mutation. */
 export class DemoApiError extends Error {
   constructor(public readonly code: string, message: string, public readonly retryAfterSeconds?: number) { super(message); this.name = 'DemoApiError'; }
 }
 
-async function request<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
+async function request<T>(path: string, method: 'GET' | 'POST', body?: unknown, recoveryState?: DemoSnapshot): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api/demo${path}`, {
@@ -25,8 +28,16 @@ async function request<T>(path: string, method: 'GET' | 'POST', body?: unknown):
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
+    // Only display exact local reconstructions. Unknown or stale questions,
+    // raw provider text and older servers use the fixed fallbacks below.
+    const recovery = messageRecovery(recoveryState);
+    const code = body?.error?.code;
+    if (path === '/message' && typeof code === 'string' && Object.hasOwn(recovery, code)) {
+      const approved = Object.values(recovery[code as keyof typeof recovery]).find(text => text === body.error.message);
+      if (approved) throw new DemoApiError(code, approved);
+    }
     if (['AI_BUDGET_EXHAUSTED', 'AI_WINDOW_CLOSED'].includes(body?.error?.code)) {
-      throw new DemoApiError(body.error.code, 'עיבוד ה-AI בהדגמה זו סגור. תקציב הבטא משותף ומצטבר ואינו מתחדש אוטומטית.');
+      throw new DemoApiError(body.error.code, closedFallback);
     }
     if (body?.error?.code === 'AI_NOT_CONFIGURED') throw new DemoApiError('AI_NOT_CONFIGURED', 'עיבוד הודעות בעזרת AI אינו זמין כרגע.');
     if (body?.error?.code === 'EXTRACTION_FAILED') throw new DemoApiError('EXTRACTION_FAILED', 'לא הצלחנו לעבד את ההודעה כרגע. אפשר לנסות לשלוח שוב.');
@@ -49,15 +60,18 @@ async function request<T>(path: string, method: 'GET' | 'POST', body?: unknown):
 }
 
 let pendingRead: Promise<DemoSnapshot> | undefined;
-export function demoRequest(path = '', message?: string, quote?: { id: string; version: number }): Promise<DemoSnapshot> {
+export function demoRequest(path = '', message?: string, quote?: { id: string; version: number },
+  recoveryState?: DemoSnapshot): Promise<DemoSnapshot> {
   // Coalesce the initial React StrictMode reads so one tab does not create two cookies.
   if (!path) {
     pendingRead ??= request<DemoSnapshot>('', 'GET').finally(() => { pendingRead = undefined; });
     return pendingRead;
   }
+  const confirmationId = recoveryState?.nextQuestion?.confirmationId;
   return request(path, path ? 'POST' : 'GET', message === undefined ? undefined : {
     message, ...(quote ? { quoteId: quote.id, quoteVersion: quote.version } : {}),
-  });
+    ...(confirmationId ? { confirmationId } : {}),
+  }, recoveryState);
 }
 export function ownerRequest(): Promise<OwnerSnapshot> { return request('/owner', 'GET'); }
 export function ownerAction(action: OwnerAction): Promise<OwnerSnapshot> { return request('/owner/action', 'POST', action); }

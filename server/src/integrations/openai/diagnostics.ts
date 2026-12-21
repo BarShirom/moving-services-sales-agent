@@ -52,6 +52,7 @@ const windowReasons = new Set(['disabled', 'invalid_configuration', 'invalid_per
   'already_consumed', 'not_started', 'expired', 'clock_rollback', 'journal_failed', 'invalid_request',
   'budget_exhausted', 'busy', 'request_failed', 'extraction_failed', 'operator_stop', 'shutdown']);
 const pathPatterns = [
+  /^intents(\[\](\.(kind|item|evidence))?)?$/,
   /^(pickup|dropoff)(\.(city|address|floor|elevator)(\.(action|value))?)?$/,
   /^items(\[\](\.(type|quantity|sizeCategory|photoStatus|dimensionsAvailable|requiresDisassembly|requiresAssembly)(\.(action|value))?|\.dimensions(\.(width|height|depth)(\.(action|value))?)?)?)?$/,
   /^(requestedDate|requestedTime|specialAccessNotes)(\.(action|value))?$/,

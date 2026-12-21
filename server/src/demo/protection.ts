@@ -2,6 +2,7 @@ import type { Response } from 'express';
 import type { ResponseParseParams } from 'openai/resources/responses/responses';
 import { getDemoLimits, type DemoLimits } from '../config/demoLimits.js';
 import type { DemoSession } from './sessions.js';
+import { exhaustedMessage } from './messageRecovery.js';
 
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 type Window = { count: number; until: number };
@@ -11,7 +12,7 @@ type Session = { requests: Window; ai: number };
 type Code = 'RATE_LIMITED' | 'SESSION_RATE_LIMITED' | 'AI_RATE_LIMITED' | 'AI_BUSY' | 'AI_BUDGET_EXHAUSTED' | 'AI_INPUT_LIMIT' | 'PROTECTION_CAPACITY';
 export class ProtectionError extends Error {
   constructor(readonly code: Code, readonly status: 429 | 503, readonly retryAfter: number) {
-    super(code === 'AI_BUDGET_EXHAUSTED' ? 'מכסת ה-AI היומית של ההדגמה מוצתה. אפשר להמשיך בבדיקת הצעה קיימת או לנסות מחר.'
+    super(code === 'AI_BUDGET_EXHAUSTED' ? exhaustedMessage
       : code === 'AI_INPUT_LIMIT' ? 'ההדגמה הגיעה למגבלת עיבוד ה-AI. אפשר להמשיך בבדיקה ידנית או לאפס את ההדגמה.'
       : status === 503 ? 'ההדגמה עמוסה כרגע. נסו שוב בעוד רגע.'
       : 'הגעתם למגבלת הבקשות של ההדגמה. המתינו לפני ניסיון נוסף.');

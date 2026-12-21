@@ -4,11 +4,11 @@ export function selectNextQuestion(requirements: RequirementResult[]): NextQuest
   const missing = requirements.filter(result => result.status === 'MISSING');
   const pricing = missing.filter(result => result.stage === 'PRICING');
   const pricingQuestions = pricing.filter(result => result.question !== null);
-  // Owner-only pricing limitations do not suppress useful customer review questions.
+  // Manual pricing and pending inventory checks still allow useful review questions.
   // Ordinary unanswered/deferred pricing questions still keep their collection priority.
-  const onlyOwnerIssues = pricing.every(result =>
-    result.id === 'item.support' || result.availability === 'TEMPORARILY_UNAVAILABLE');
-  const candidates = pricingQuestions.length ? pricingQuestions : onlyOwnerIssues
+  const allowReview = pricing.every(result =>
+    result.id === 'item.support' || result.id === 'item.inclusion' || result.availability === 'TEMPORARILY_UNAVAILABLE');
+  const candidates = pricingQuestions.length ? pricingQuestions : allowReview
     ? missing.filter(result => result.stage === 'REVIEW' && result.question !== null) : [];
   const first = candidates[0];
   if (!first) return null;

@@ -1,6 +1,7 @@
 export type RequirementId =
   | 'items'
-  | `${'pickup' | 'dropoff'}.${'city' | 'address' | 'floor' | 'elevator'}`
+  | 'item.inclusion'
+  | `${'pickup' | 'dropoff'}.${'city' | 'address' | 'houseNumber' | 'floor' | 'elevator'}`
   | 'requestedDate'
   | 'specialAccessNotes'
   | `item.${'type' | 'support' | 'quantity' | 'size' | 'width' | 'height' | 'depth' | 'disassembly' | 'assembly' | 'photo'}`;
@@ -31,6 +32,8 @@ export interface RequirementContext {
 
 export interface NextQuestion {
   text: string;
+  // Identifies this instance of a removal, cancellation or handoff question.
+  confirmationId?: string;
   requirements: Pick<RequirementResult, 'id' | 'itemIndex'>[];
 }
 
